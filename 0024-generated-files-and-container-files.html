@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lesson 24 — Generated Files and Container Files</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<div class="lesson-meta">
+  <span class="lesson-num">Lesson 24 of ∞</span>
+  <span>Topic: <strong>Generated files and container files — config, init, and embedded file patterns</strong></span>
+  <span>⏱ ~12 min</span>
+</div>
+
+<h1>Generated Files and Container Files</h1>
+
+<p>
+  Many integrations generate configuration files, mount initialization scripts,
+  or copy files into container images. These files are part of the app model
+  contract — they must be deterministic, secret-safe, and generated at the right
+  lifecycle point.
+</p>
+
+<h2>When to generate — the lifecycle rule</h2>
+
+<p>
+  The cardinal rule: <strong>generate files only when all the model data you need
+  is available</strong>. The wrong lifecycle point is the most common generated-file bug.
+</p>
+
+<table>
+  <thead><tr><th>Scenario</th><th>Right lifecycle point</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>Config file a container must read at launch (e.g. <code>redis.conf</code>)</td>
+      <td><code>BeforeResourceStartedEvent</code> — all endpoints allocated, all parameters resolved</td>
+    </tr>
+    <tr>
+      <td>File that must exist before an executable starts</td>
+      <td><code>BeforeResourceStartedEvent</code> on that executable resource</td>
+    </tr>
+    <tr>
+      <td>Publish artifact (Dockerfile, Bicep, Compose YAML)</td>
+      <td>Publish pipeline step — never during run</td>
+    </tr>
+    <tr>
+      <td>Static helper file embedded in the integration package</td>
+      <td>Extracted once at startup from an embedded resource</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't generate files in constructors or in <code>Add*</code> factory methods.
+    At construction time, endpoints haven't been allocated and parameters haven't
+    been resolved — your generated file will contain placeholders or wrong values.
+  </p>
+</div>
+
+<h2>Generated config files — the rules</h2>
+
+<pre><code>// Subscribe to the event that fires before the container starts
+eventing.Subscribe&lt;BeforeResourceStartedEvent&gt;(
+    resource,
+    async (@event, ct) =>
+    {
+        // Now all endpoints and parameters are available
+        var host = resource.GetEndpoint("tcp").Property(EndpointProperty.Host);
+        var config = $$"""
+            bind 0.0.0.0
+            port {{resource.PrimaryEndpoint.TargetPort}}
+            requirepass {{await passwordParam.GetValueAsync(ct)}}
+            """;
+
+        // Write to a stable path the container can mount
+        var configPath = Path.Combine(tempDir, "redis.conf");
+        await File.WriteAllTextAsync(configPath, config, ct);
+    });</code></pre>
+
+<p>Rules for generated config content:</p>
+<ul>
+  <li><strong>Deterministic</strong> — same model inputs produce the same file. No timestamps, no random IDs.</li>
+  <li><strong>Secrets parameterized</strong> — never hardcode a credential value. Use <code>ParameterResource</code> and resolve at write time.</li>
+  <li><strong>Stable filename</strong> — the same path on every run so the container mount doesn't change.</li>
+  <li><strong>No host-absolute paths</strong> in files that will be deployed — the production host won't have the same directory structure as your dev machine.</li>
+</ul>
+
+<h2>Copying files into containers — <code>WithContainerFiles</code></h2>
+
+<p>
+  When a container needs a file from another resource or from generated content,
+  use <code>WithContainerFiles</code>:
+</p>
+
+<pre><code>// Copy a generated nginx.conf into the nginx container
+builder.AddResource(nginx)
+       .WithContainerFiles("/etc/nginx/conf.d", configSourceDir,
+           permissions: UnixFileMode.UserRead | UnixFileMode.GroupRead);</code></pre>
+
+<div class="callout note">
+  <strong>Note: build order is not automatic</strong>
+  <p>
+    If one resource's container files come from <em>another</em> resource's build output,
+    add an explicit build pipeline dependency. The runtime does not automatically order
+    container file sources before the consuming container builds.
+  </p>
+</div>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't copy secrets into images. If the container needs a credential at runtime,
+    use BuildKit secret mounts or inject via environment variables from
+    <code>ParameterResource</code>. A secret baked into an image layer is visible
+    in the image history.
+  </p>
+</div>
+
+<h2>Init files</h2>
+
+<p>
+  Database and service initialization files (SQL scripts, seed data, schema files)
+  have their own API: <code>WithInitFiles</code>.
+</p>
+
+<pre><code>// Mount SQL init scripts into the Postgres container
+var pg = builder.AddPostgres("db")
+                .WithInitFiles("./db/init");   // directory of .sql files</code></pre>
+
+<p>Init file rules:</p>
+<ul>
+  <li>Document what file types the service accepts, in what order it runs them, and what the target path inside the container is.</li>
+  <li>Prefer read-only mounts for init content — init scripts shouldn't be written to by the running service.</li>
+  <li>Don't assume file execution order unless either the service defines it or your integration enforces it.</li>
+</ul>
+
+<h2>Embedded files</h2>
+
+<p>
+  Small static helper files that must travel with the integration package
+  (default configs, schema templates, helper scripts) should be embedded resources:
+</p>
+
+<pre><code>// Extract the embedded default config to a temp path on first use
+private static string ExtractDefaultConfig()
+{
+    var assembly = typeof(MyIntegration).Assembly;
+    var resourceName = "Aspire.Hosting.MyTool.defaults.conf";
+
+    using var stream = assembly.GetManifestResourceStream(resourceName)
+        ?? throw new InvalidOperationException(
+            $"Embedded resource '{resourceName}' not found. " +
+            "This is a packaging error — the integration assembly is corrupt.");
+
+    var path = Path.Combine(GetTempDir(), "defaults.conf");
+    using var file = File.Create(path);
+    stream.CopyTo(file);
+    return path;
+}</code></pre>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't silently skip a missing embedded file. Returning <code>null</code>
+    and continuing creates a success-shaped broken integration — the container
+    starts but behaves incorrectly because its config was never written.
+    Throw a clear error with the resource name so the packaging failure is obvious.
+  </p>
+</div>
+
+<h2>Temporary and persistent generated files</h2>
+
+<ul>
+  <li>Use Aspire's store/temp abstractions when available — don't roll your own <code>Path.GetTempPath() + Guid.NewGuid()</code></li>
+  <li>Clean up temporary files when their lifetime ends (when the resource stops, when the AppHost exits)</li>
+  <li>Put persistent generated files in user-expected locations, not hidden temp directories</li>
+  <li>Never leak temporary files that contain credentials — a leftover <code>/tmp/redis-XXXXX.conf</code> with a password is a security incident</li>
+</ul>
+
+<div class="primary-source">
+  <strong>Primary source</strong>
+  <a href="https://github.com/dotnet/aspire/blob/main/src/Aspire.Hosting.Redis/RedisBuilderExtensions.cs" target="_blank">
+    Aspire source — <code>RedisBuilderExtensions.cs</code>
+  </a><br>
+  Search for <code>BeforeResourceStartedEvent</code> and config-file generation in the Redis
+  integration. Also look at <code>src/Aspire.Hosting.PostgreSQL/</code> for
+  <code>WithInitFiles</code> usage and <code>WithContainerFiles</code> patterns.
+</div>
+
+<hr>
+
+<section class="quiz">
+  <h2>Recall check</h2>
+
+  <div class="question" id="q1">
+    <p>1. A container needs a config file that includes its allocated port. When should the file be generated?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q1',false)">In the Add* factory method — generate once at registration time</button></li>
+      <li><button onclick="answer(this,'q1',false)">In the resource constructor — the port is known when the resource is created</button></li>
+      <li><button onclick="answer(this,'q1',true)">In a BeforeResourceStartedEvent handler — endpoints are allocated by then</button></li>
+      <li><button onclick="answer(this,'q1',false)">In a health check callback — the port is available only after the container is healthy</button></li>
+    </ul>
+    <div class="feedback" id="q1-fb"></div>
+  </div>
+
+  <div class="question" id="q2">
+    <p>2. A container needs a database password in its config file. How should it be written?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q2',false)">Hardcoded as a constant — config files aren't visible to users</button></li>
+      <li><button onclick="answer(this,'q2',false)">Embedded in the image layer during build — the password is set before the container runs</button></li>
+      <li><button onclick="answer(this,'q2',true)">Resolved from a ParameterResource at write time — secrets must never be hardcoded in generated files</button></li>
+      <li><button onclick="answer(this,'q2',false)">Omitted from the config file — passwords are always passed as command-line args</button></li>
+    </ul>
+    <div class="feedback" id="q2-fb"></div>
+  </div>
+
+  <div class="question" id="q3">
+    <p>3. An integration looks for an embedded resource and gets <code>null</code> from <code>GetManifestResourceStream</code>. What should it do?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q3',false)">Return null and continue — the container may not need the file</button></li>
+      <li><button onclick="answer(this,'q3',false)">Log a warning and use default settings — silently degrading is safer than crashing</button></li>
+      <li><button onclick="answer(this,'q3',true)">Throw with the exact resource name — a missing embedded file is a packaging error, not a user error</button></li>
+      <li><button onclick="answer(this,'q3',false)">Download the file from the internet as a fallback</button></li>
+    </ul>
+    <div class="feedback" id="q3-fb"></div>
+  </div>
+
+  <div class="question" id="q4">
+    <p>4. Resource A's container needs a file produced by resource B's build step. What must you add?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q4',false)">Nothing — Aspire automatically orders container file sources before consumers</button></li>
+      <li><button onclick="answer(this,'q4',false)">A WaitFor(B) so resource A starts after resource B is healthy</button></li>
+      <li><button onclick="answer(this,'q4',true)">An explicit build pipeline dependency so B's build completes before A's container files are copied</button></li>
+      <li><button onclick="answer(this,'q4',false)">A health check on resource B that signals when its file output is ready</button></li>
+    </ul>
+    <div class="feedback" id="q4-fb"></div>
+  </div>
+
+  <div class="quiz-score" id="score"></div>
+</section>
+
+<div class="lesson-nav">
+  <a href="0023-cross-platform-tooling.html">← Lesson 23: Cross-platform tooling</a>
+  <a href="0025-package-and-discoverability.html">Next: Package and discoverability →</a>
+</div>
+
+<div class="teacher-prompt">
+  <strong>Ask your teacher</strong>
+  Run <code>/teach .agents/skills/hosting-integration-authoring/SKILL.md</code> and ask
+  follow-up questions — e.g. "show me a complete BeforeResourceStartedEvent handler that
+  generates and mounts a config file" or "how do I mount init SQL files into a Postgres container?"
+</div>
+
+<script>
+const correct = {
+  q1: 'In a BeforeResourceStartedEvent handler — endpoints are allocated by then',
+  q2: 'Resolved from a ParameterResource at write time — secrets must never be hardcoded in generated files',
+  q3: 'Throw with the exact resource name — a missing embedded file is a packaging error, not a user error',
+  q4: 'An explicit build pipeline dependency so B\'s build completes before A\'s container files are copied',
+};
+const answered = {};
+
+function answer(btn, qid, isCorrect) {
+  if (answered[qid]) return;
+  answered[qid] = true;
+  btn.classList.add(isCorrect ? 'correct' : 'incorrect');
+  const fb = document.getElementById(qid + '-fb');
+  fb.innerHTML = isCorrect
+    ? '✓ Correct.'
+    : '✗ Not quite. The correct answer is: "' + correct[qid] + '"';
+  fb.className = 'feedback ' + (isCorrect ? 'correct' : 'incorrect');
+  btn.closest('.question').querySelectorAll('button').forEach(b => b.disabled = true);
+  if (Object.keys(answered).length === Object.keys(correct).length) {
+    const c = document.querySelectorAll('button.correct').length;
+    const el = document.getElementById('score');
+    el.textContent = 'Score: ' + c + ' / ' + Object.keys(correct).length;
+    el.style.display = 'block';
+  }
+}
+</script>
+
+</body>
+</html>

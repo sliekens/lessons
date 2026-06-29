@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lesson 28 — Resource Model Invariants</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<div class="lesson-meta">
+  <span class="lesson-num">Lesson 28 of ∞</span>
+  <span>Topic: <strong>Resource model invariants — names, constructors, annotations, and transformations</strong></span>
+  <span>⏱ ~10 min</span>
+</div>
+
+<h1>Resource Model Invariants</h1>
+
+<p>
+  The Aspire app model is a graph that pipeline steps, publishers, code generators,
+  and runtime callbacks all traverse. Keeping that graph deterministic, composable,
+  and safe to transform requires a small set of invariants that every integration
+  must honour. This lesson makes them explicit.
+</p>
+
+<h2>Resource names vs physical names</h2>
+
+<p>
+  These are two different things with different rules:
+</p>
+
+<table>
+  <thead><tr><th></th><th>Aspire resource name</th><th>Physical name</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>What it is</strong></td>
+      <td>The globally unique graph identity — used by references, dashboard, logs, generated output</td>
+      <td>The provider's name — database name, queue name, cloud resource name</td>
+    </tr>
+    <tr>
+      <td><strong>Uniqueness scope</strong></td>
+      <td>Globally unique in the app model, including child resources</td>
+      <td>Provider-specific (may have length limits, character restrictions)</td>
+    </tr>
+    <tr>
+      <td><strong>Default</strong></td>
+      <td>Set by the caller, validated with <code>ArgumentException.ThrowIfNullOrEmpty</code></td>
+      <td>Defaults to the Aspire resource name; override via a separate <code>databaseName</code> / <code>queueName</code> parameter</td>
+    </tr>
+    <tr>
+      <td><strong>Comparison</strong></td>
+      <td>Case-insensitive — use <code>StringComparers.ResourceName</code></td>
+      <td>Provider-defined</td>
+    </tr>
+  </tbody>
+</table>
+
+<pre><code>// Correct: separate physical-name parameter, default = Aspire name
+public static IResourceBuilder&lt;PostgresDatabaseResource&gt; AddDatabase(
+    this IResourceBuilder&lt;PostgresServerResource&gt; builder,
+    [ResourceName] string name,
+    string? databaseName = null)   // physical name, defaults to 'name'
+{
+    ArgumentException.ThrowIfNullOrEmpty(name);
+
+    var db = new PostgresDatabaseResource(
+        name,
+        databaseName ?? name,    // use Aspire name as default physical name
+        builder.Resource);
+
+    return builder.ApplicationBuilder.AddResource(db);
+}</code></pre>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't use a case-sensitive dictionary keyed by resource name — resource names
+    are case-insensitive identifiers, not case-sensitive strings. A lookup for
+    <code>"Cache"</code> must find <code>"cache"</code>.
+    Don't assume child resource names only need to be unique within the parent —
+    child names must be globally unique in the app model.
+  </p>
+</div>
+
+<h2>Constructor purity</h2>
+
+<p>
+  Resource constructors capture model state only. Nothing that requires the runtime
+  belongs in a constructor:
+</p>
+
+<table>
+  <thead><tr><th>Allowed in constructors ✓</th><th>Forbidden in constructors ✗</th></tr></thead>
+  <tbody>
+    <tr><td>Store immutable model-time values</td><td>Resolve services or configuration</td></tr>
+    <tr><td>Validate arguments</td><td>Read environment variables</td></tr>
+    <tr><td>Keep endpoint references lazy</td><td>Read connection strings or endpoint values</td></tr>
+    <tr><td>Initialize annotation collections</td><td>Read files or make network requests</td></tr>
+    <tr><td></td><td>Start processes, create containers, call cloud APIs</td></tr>
+  </tbody>
+</table>
+
+<pre><code>// Good — model state only, lazy endpoint reference
+public sealed class RedisResource(string name) : ContainerResource(name),
+    IResourceWithConnectionString
+{
+    // Lazy — not resolved until eventing fires after endpoints are allocated
+    public ReferenceExpression ConnectionStringExpression =>
+        ReferenceExpression.Create($"{PrimaryEndpoint.Property(EndpointProperty.Host)}:"
+                                 + $"{PrimaryEndpoint.Property(EndpointProperty.Port)}");
+}
+
+// Bad — resolves runtime state in constructor
+public sealed class BadRedisResource(string name) : ContainerResource(name)
+{
+    // Constructor that reads environment variables — forbidden
+    private readonly string _host = Environment.GetEnvironmentVariable("REDIS_HOST")!;
+}</code></pre>
+
+<h2>Annotation invariants</h2>
+
+<p>Three rules that prevent annotation-related bugs:</p>
+
+<ol>
+  <li>
+    <strong>Replace vs accumulate is a deliberate choice.</strong>
+    Use <code>ResourceAnnotationMutationBehavior.Replace</code> when
+    only the last call should win (e.g. container image, health check).
+    Accumulate only when multiple entries are intentionally meaningful
+    (e.g. environment callbacks).
+  </li>
+  <li>
+    <strong>Copy annotations when wrapping inner resources.</strong>
+    If your integration swaps out a resource for an inner one
+    (like Azure Storage → Azurite), carry over any annotations the user
+    already attached to the outer resource.
+  </li>
+  <li>
+    <strong>Don't mutate another resource's annotations unexpectedly.</strong>
+    Annotations on a resource belong to that resource. A sidecar or
+    middleware that silently adds annotations to unrelated resources
+    is a global state mutation.
+  </li>
+</ol>
+
+<pre><code>// Replace: only the last WithImage call matters
+builder.WithAnnotation(new ContainerImageAnnotation { Image = "redis", Tag = "7" },
+    ResourceAnnotationMutationBehavior.Replace);
+
+// Accumulate: every WithEnvironment callback runs
+builder.WithAnnotation(new EnvironmentCallbackAnnotation(ctx =>
+    ctx.EnvironmentVariables["KEY"] = "value"));</code></pre>
+
+<h2>Model transformations</h2>
+
+<p>
+  Some integrations replace a resource with a different runtime entity in a
+  specific mode — for example, an Azure Storage resource replaced by an Azurite
+  container in run mode. Transformations must satisfy these invariants:
+</p>
+
+<ul>
+  <li>References and connection properties stay valid after transformation</li>
+  <li>Annotations that should apply to the runtime resource are copied to the inner resource</li>
+  <li>The outer resource is hidden or removed so it doesn't appear as a dangling active resource</li>
+  <li>Both the pre-transform and post-transform shapes are tested</li>
+</ul>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't leave two active resources that represent the same runtime role.
+    If Azure Storage is replaced by Azurite at run time, only Azurite should
+    appear as a running resource — not both. Dangling duplicate resources
+    confuse the dashboard and can cause double health-check registration.
+  </p>
+</div>
+
+<h2>Mutability and identity</h2>
+
+<ul>
+  <li>Prefer explicit mutation APIs (fluent <code>With*</code> methods) over exposing public mutable collections</li>
+  <li>Expose resource collections as read-only views — <code>IReadOnlyList&lt;T&gt;</code>, not <code>List&lt;T&gt;</code></li>
+  <li><strong>Resource identity is the name, not the object reference.</strong> Two different <code>RedisResource</code> objects with the same name are the same resource. Don't use <code>ReferenceEquals</code> to compare resources.</li>
+</ul>
+
+<pre><code>// Wrong — comparing by reference
+if (resources.Any(r => ReferenceEquals(r, myResource))) { ... }
+
+// Correct — comparing by name (case-insensitive)
+if (resources.Any(r => string.Equals(r.Name, myResource.Name,
+        StringComparison.OrdinalIgnoreCase))) { ... }</code></pre>
+
+<div class="primary-source">
+  <strong>Primary source</strong>
+  <a href="https://github.com/dotnet/aspire/blob/main/src/Aspire.Hosting/ApplicationModel/IResource.cs" target="_blank">
+    Aspire source — <code>ApplicationModel/IResource.cs</code> and <code>ResourceBuilder.cs</code>
+  </a><br>
+  Read the <code>IResource</code> interface and <code>ResourceBuilder</code> to see
+  how names, annotations, and mutation APIs are structured. Look at
+  <code>PostgresDatabaseResource</code> for the physical-name-vs-resource-name pattern.
+</div>
+
+<hr>
+
+<section class="quiz">
+  <h2>Recall check</h2>
+
+  <div class="question" id="q1">
+    <p>1. A user adds a database with <code>AddDatabase("Users")</code>. Another resource tries to look up <code>"users"</code> in a resource-name dictionary. What comparer must the dictionary use?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q1',false)">StringComparer.Ordinal — resource names are case-sensitive</button></li>
+      <li><button onclick="answer(this,'q1',false)">StringComparer.CurrentCulture — match the user's locale</button></li>
+      <li><button onclick="answer(this,'q1',true)">StringComparer.OrdinalIgnoreCase (or StringComparers.ResourceName) — resource names are case-insensitive identifiers</button></li>
+      <li><button onclick="answer(this,'q1',false)">StringComparer.InvariantCulture — normalize across locales</button></li>
+    </ul>
+    <div class="feedback" id="q1-fb"></div>
+  </div>
+
+  <div class="question" id="q2">
+    <p>2. A resource constructor reads <code>Environment.GetEnvironmentVariable("REDIS_HOST")</code>. What invariant does this violate?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q2',false)">Annotation ordering — annotations must be applied before environment variables are read</button></li>
+      <li><button onclick="answer(this,'q2',false)">Physical name separation — environment variables are physical names, not Aspire names</button></li>
+      <li><button onclick="answer(this,'q2',true)">Constructor purity — constructors must capture model state only; runtime resolution belongs in lifecycle events</button></li>
+      <li><button onclick="answer(this,'q2',false)">Thread safety — environment variable reads are not thread-safe in constructors</button></li>
+    </ul>
+    <div class="feedback" id="q2-fb"></div>
+  </div>
+
+  <div class="question" id="q3">
+    <p>3. An Azure Storage resource is replaced by an Azurite container in run mode. The user previously called <code>WithEnvironment</code> on the Azure resource. What must happen to that annotation?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q3',false)">Discard it — the Azurite container is a fresh resource with no inherited state</button></li>
+      <li><button onclick="answer(this,'q3',false)">Leave it on the Azure resource — it still holds the annotation even if the Azure resource is hidden</button></li>
+      <li><button onclick="answer(this,'q3',true)">Copy it to the Azurite container — annotations that should apply at runtime must transfer to the inner resource</button></li>
+      <li><button onclick="answer(this,'q3',false)">Replace it with a default annotation — user annotations are not valid on emulator resources</button></li>
+    </ul>
+    <div class="feedback" id="q3-fb"></div>
+  </div>
+
+  <div class="question" id="q4">
+    <p>4. What is the identity of a resource in the Aspire app model?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q4',false)">Its object reference — ReferenceEquals determines sameness</button></li>
+      <li><button onclick="answer(this,'q4',false)">Its type — two resources of the same type are the same resource</button></li>
+      <li><button onclick="answer(this,'q4',true)">Its name (case-insensitive) — two resources with the same name are the same resource regardless of object identity</button></li>
+      <li><button onclick="answer(this,'q4',false)">Its physical name — the provider-visible name uniquely identifies each resource</button></li>
+    </ul>
+    <div class="feedback" id="q4-fb"></div>
+  </div>
+
+  <div class="quiz-score" id="score"></div>
+</section>
+
+<div class="lesson-nav">
+  <a href="0027-deployment-production-readiness.html">← Lesson 27: Deployment and production readiness</a>
+  <a href="0029-archetype-controller-reconciler.html">Next: Controller/reconciler archetype →</a>
+</div>
+
+<div class="teacher-prompt">
+  <strong>Ask your teacher</strong>
+  Run <code>/teach .agents/skills/hosting-integration-authoring/SKILL.md</code> and ask
+  follow-up questions — e.g. "show me a resource that correctly separates physical name from Aspire name"
+  or "what happens if I forget to copy annotations when swapping to an inner resource?"
+</div>
+
+<script>
+const correct = {
+  q1: 'StringComparer.OrdinalIgnoreCase (or StringComparers.ResourceName) — resource names are case-insensitive identifiers',
+  q2: 'Constructor purity — constructors must capture model state only; runtime resolution belongs in lifecycle events',
+  q3: 'Copy it to the Azurite container — annotations that should apply at runtime must transfer to the inner resource',
+  q4: 'Its name (case-insensitive) — two resources with the same name are the same resource regardless of object identity',
+};
+const answered = {};
+
+function answer(btn, qid, isCorrect) {
+  if (answered[qid]) return;
+  answered[qid] = true;
+  btn.classList.add(isCorrect ? 'correct' : 'incorrect');
+  const fb = document.getElementById(qid + '-fb');
+  fb.innerHTML = isCorrect
+    ? '✓ Correct.'
+    : '✗ Not quite. The correct answer is: "' + correct[qid] + '"';
+  fb.className = 'feedback ' + (isCorrect ? 'correct' : 'incorrect');
+  btn.closest('.question').querySelectorAll('button').forEach(b => b.disabled = true);
+  if (Object.keys(answered).length === Object.keys(correct).length) {
+    const c = document.querySelectorAll('button.correct').length;
+    const el = document.getElementById('score');
+    el.textContent = 'Score: ' + c + ' / ' + Object.keys(correct).length;
+    el.style.display = 'block';
+  }
+}
+</script>
+
+</body>
+</html>

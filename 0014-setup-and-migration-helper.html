@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lesson 14 — Setup and Migration Helper Archetype</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<div class="lesson-meta">
+  <span class="lesson-num">Lesson 14 of ∞</span>
+  <span>Topic: <strong>Setup and migration helper archetype — one-shot preparation resources</strong></span>
+  <span>⏱ ~12 min</span>
+</div>
+
+<h1>Setup and Migration Helper Archetype</h1>
+
+<p>
+  Some resources don't run a long-lived service — they run once, do a job,
+  and exit. Database migrations, model pulls, package installs, schema deployments.
+  These follow a distinct archetype with strict rules around ordering, exclusion,
+  and idempotency.
+</p>
+
+<p>Examples: Flyway, DACPAC deployer, <code>go mod tidy</code>, <code>npm install</code>, Ollama model pull.</p>
+
+<h2>Classification</h2>
+
+<table>
+  <thead><tr><th>Axis</th><th>Value</th></tr></thead>
+  <tbody>
+    <tr><td>Shape</td><td><code>ExecutableResource</code>, <code>ContainerResource</code>, or metadata <code>Resource</code></td></tr>
+    <tr><td>Lifecycle</td><td>Usually run-only; sometimes publish/deploy-only; rarely dual-mode</td></tr>
+    <tr><td>Role</td><td>Setup sibling — prepares a workload or service before it starts</td></tr>
+    <tr><td>Structure</td><td>Sibling resource created inside a <code>With*</code> fluent method; main resource waits for it</td></tr>
+  </tbody>
+</table>
+
+<h2>The fundamental shape</h2>
+
+<p>
+  A setup helper is always a <em>sibling</em> resource, not a child.
+  The pattern has four fixed steps:
+</p>
+
+<ol>
+  <li>Create the helper resource</li>
+  <li>Register it with <code>AddResource</code></li>
+  <li>Mark it <code>ExcludeFromManifest()</code></li>
+  <li>Make the target resource wait with <code>WaitForCompletion</code></li>
+</ol>
+
+<pre><code>// Example: WithGoModTidy on a Go app resource
+public static IResourceBuilder&lt;GoAppResource&gt; WithGoModTidy(
+    this IResourceBuilder&lt;GoAppResource&gt; builder)
+{
+    ArgumentNullException.ThrowIfNull(builder);
+
+    // Run-only — skip entirely in publish mode
+    if (builder.ApplicationBuilder.ExecutionContext.IsPublishMode)
+        return builder;
+
+    // Idempotency — don't create a duplicate if called twice
+    var helperName = $"{builder.Resource.Name}-mod-tidy";
+    if (builder.ApplicationBuilder.Resources
+               .Any(r => r.Name == helperName))
+        return builder;
+
+    // 1 + 2. Create and register the helper
+    var helper = new GoModTidyResource(
+        helperName,
+        builder.Resource.WorkingDirectory);
+
+    builder.ApplicationBuilder
+           .AddResource(helper)
+           .WithArgs("mod", "tidy")
+           .ExcludeFromManifest();    // 3. Never publish
+
+    // 4. Main resource waits until helper has finished
+    builder.WaitForCompletion(helper);
+
+    return builder;
+}</code></pre>
+
+<h2>Naming helpers predictably</h2>
+
+<table>
+  <thead><tr><th>Setup type</th><th>Conventional name</th></tr></thead>
+  <tbody>
+    <tr><td>Package install</td><td><code>{resource}-install</code></td></tr>
+    <tr><td>Database migration</td><td><code>{resource}-migrate</code></td></tr>
+    <tr><td>Model pull</td><td><code>{resource}-model-pull</code></td></tr>
+    <tr><td>Language tidy / fetch</td><td><code>{resource}-mod-tidy</code>, <code>{resource}-cargo-fetch</code></td></tr>
+  </tbody>
+</table>
+
+<p>
+  Predictable names matter: they appear in the dashboard, in logs, and in
+  <code>WaitForCompletion</code> dependency edges. They also make the idempotency
+  check (<code>r.Name == helperName</code>) reliable.
+</p>
+
+<h2>Database migrations: ordering is critical</h2>
+
+<p>
+  A database migration helper must wait for the <em>database server</em> to be
+  healthy before it runs — and the <em>application workload</em> must wait for
+  the migration to complete before it starts.
+  This creates a two-stage wait chain:
+</p>
+
+<pre><code>var postgres = builder.AddPostgres("postgres")
+                      .AddDatabase("appdb");
+
+var migrate = builder.AddExecutable("migrate",
+                         "flyway", workingDirectory)
+                     .WithArgs("migrate",
+                               "-url=...", "-locations=...")
+                     .WaitFor(postgres)          // wait for DB to be healthy
+                     .ExcludeFromManifest();
+
+builder.AddProject&lt;Projects.Api&gt;("api")
+       .WithReference(postgres)
+       .WaitForCompletion(migrate);  // wait for migration to finish
+</code></pre>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't hide long-running setup inside a health check. Health checks are
+    observational and must be fast. A migration that takes 30 seconds does not
+    belong in a health check callback.
+  </p>
+</div>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't perform setup side effects in constructors or during
+    <code>AddResource</code>. The service may not exist yet.
+  </p>
+</div>
+
+<h2>Idempotency</h2>
+
+<p>
+  Setup helpers must be idempotent. If a developer calls <code>WithGoModTidy()</code>
+  twice (perhaps from two different <code>With*</code> extensions that both need it),
+  only one helper resource should be created. The name-collision check handles this:
+</p>
+
+<pre><code>if (builder.ApplicationBuilder.Resources
+           .Any(r => r.Name == helperName))
+    return builder;  // already registered — skip</code></pre>
+
+<p>
+  The migration itself should also be idempotent where possible — tools like
+  Flyway track applied migrations and skip already-applied ones automatically.
+  For tools that don't, document the rerun behavior clearly.
+</p>
+
+<h2>Artifact paths</h2>
+
+<p>
+  Migration folders, DACPAC files, seed scripts — these are file-system paths
+  that the user provides. Rules:
+</p>
+
+<ul>
+  <li>Resolve relative paths consistently against the AppHost or a documented project root</li>
+  <li>Normalize for the current platform (<code>Path.GetFullPath</code>, use <code>Path.Combine</code> not string concatenation)</li>
+  <li>Validate required files exist early — fail clearly, don't wait until the container starts to discover a missing file</li>
+  <li>Never serialize local absolute paths into publish/deploy artifacts</li>
+</ul>
+
+<pre><code>// Resolve and validate early
+var migrationPath = Path.GetFullPath(
+    Path.Combine(builder.ApplicationBuilder.AppHostDirectory,
+                 relativePathFromUser));
+
+if (!Directory.Exists(migrationPath))
+    throw new DistributedApplicationException(
+        $"Migration folder not found: '{migrationPath}'. " +
+        $"Provide a path relative to the AppHost directory.");</code></pre>
+
+<h2>When to use each wait type</h2>
+
+<table>
+  <thead><tr><th>Method</th><th>Use when</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><code>WaitFor(resource)</code></td>
+      <td>The helper must wait for a dependency to be <em>ready</em> (healthy) before starting</td>
+    </tr>
+    <tr>
+      <td><code>WaitForCompletion(helper)</code></td>
+      <td>The main workload must wait for the helper to <em>finish and exit</em> before starting</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="primary-source">
+  <strong>Primary source</strong>
+  <a href="https://github.com/dotnet/aspire/blob/main/src/Aspire.Hosting.Python/PythonAppBuilderExtensions.cs" target="_blank">
+    Aspire source — <code>PythonAppBuilderExtensions.cs</code>
+  </a><br>
+  Find the virtual-environment creation helper — a clean setup sibling that runs
+  <code>python -m venv</code> before the app starts. Also look at
+  <code>src/Aspire.Hosting.NodeJs/</code> for the <code>npm install</code> sibling pattern.
+</div>
+
+<hr>
+
+<section class="quiz">
+  <h2>Recall check</h2>
+
+  <div class="question" id="q1">
+    <p>1. A developer calls <code>.WithGoModTidy()</code> twice on the same resource. How many <code>go mod tidy</code> helpers should be created?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q1',false)">Two — one per call, both run in sequence</button></li>
+      <li><button onclick="answer(this,'q1',true)">One — the name-collision check makes creation idempotent</button></li>
+      <li><button onclick="answer(this,'q1',false)">Zero — WithGoModTidy is a no-op after the first call returns an error</button></li>
+      <li><button onclick="answer(this,'q1',false)">Two — idempotency only applies to database migration helpers</button></li>
+    </ul>
+    <div class="feedback" id="q1-fb"></div>
+  </div>
+
+  <div class="question" id="q2">
+    <p>2. An API project must not start until the database schema migration has finished. Which method wires this?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q2',false)">apiBuilder.WaitFor(migrate)</button></li>
+      <li><button onclick="answer(this,'q2',true)">apiBuilder.WaitForCompletion(migrate)</button></li>
+      <li><button onclick="answer(this,'q2',false)">migrateBuilder.WaitFor(api)</button></li>
+      <li><button onclick="answer(this,'q2',false)">apiBuilder.WithReference(migrate)</button></li>
+    </ul>
+    <div class="feedback" id="q2-fb"></div>
+  </div>
+
+  <div class="question" id="q3">
+    <p>3. A Flyway migration takes 45 seconds on a large schema. Where should this logic run?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q3',false)">Inside the health check — it only fires after the container starts</button></li>
+      <li><button onclick="answer(this,'q3',false)">In the resource constructor — it runs once during app-model construction</button></li>
+      <li><button onclick="answer(this,'q3',true)">As a setup sibling resource with WaitForCompletion — visible in the dashboard, cancellation-aware</button></li>
+      <li><button onclick="answer(this,'q3',false)">In a ResourceReadyEvent handler on the database — it fires when the DB is healthy</button></li>
+    </ul>
+    <div class="feedback" id="q3-fb"></div>
+  </div>
+
+  <div class="question" id="q4">
+    <p>4. The user passes a relative migration folder path. Where should it be resolved against?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q4',false)">The current working directory at run time</button></li>
+      <li><button onclick="answer(this,'q4',false)">The container's working directory</button></li>
+      <li><button onclick="answer(this,'q4',true)">The AppHost directory, consistently and documented</button></li>
+      <li><button onclick="answer(this,'q4',false)">The NuGet package directory of the integration</button></li>
+    </ul>
+    <div class="feedback" id="q4-fb"></div>
+  </div>
+
+  <div class="quiz-score" id="score"></div>
+</section>
+
+<div class="lesson-nav">
+  <a href="0013-admin-and-tool-container.html">← Lesson 13: Admin and tool container archetype</a>
+  <a href="0015-external-cloud-reference.html">Next: External cloud reference archetype →</a>
+</div>
+
+<div class="teacher-prompt">
+  <strong>Ask your teacher</strong>
+  Run <code>/teach .agents/skills/hosting-integration-authoring/SKILL.md</code> and ask
+  follow-up questions — e.g. "show me a complete Flyway migration setup" or
+  "what's the difference between WaitFor and WaitForCompletion again?"
+</div>
+
+<script>
+const correct = {
+  q1: 'One — the name-collision check makes creation idempotent',
+  q2: 'apiBuilder.WaitForCompletion(migrate)',
+  q3: 'As a setup sibling resource with WaitForCompletion — visible in the dashboard, cancellation-aware',
+  q4: 'The AppHost directory, consistently and documented',
+};
+const answered = {};
+
+function answer(btn, qid, isCorrect) {
+  if (answered[qid]) return;
+  answered[qid] = true;
+  btn.classList.add(isCorrect ? 'correct' : 'incorrect');
+  const fb = document.getElementById(qid + '-fb');
+  fb.innerHTML = isCorrect
+    ? '✓ Correct.'
+    : '✗ Not quite. The correct answer is: "' + correct[qid] + '"';
+  fb.className = 'feedback ' + (isCorrect ? 'correct' : 'incorrect');
+  btn.closest('.question').querySelectorAll('button').forEach(b => b.disabled = true);
+  if (Object.keys(answered).length === Object.keys(correct).length) {
+    const c = document.querySelectorAll('button.correct').length;
+    const el = document.getElementById('score');
+    el.textContent = 'Score: ' + c + ' / ' + Object.keys(correct).length;
+    el.style.display = 'block';
+  }
+}
+</script>
+
+</body>
+</html>

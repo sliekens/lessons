@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lesson 12 — Annotations and Manifest Publishing</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<div class="lesson-meta">
+  <span class="lesson-num">Lesson 12 of ∞</span>
+  <span>Topic: <strong>Annotations and manifest publishing — how the app model becomes deployment output</strong></span>
+  <span>⏱ ~15 min</span>
+</div>
+
+<h1>Annotations and Manifest Publishing</h1>
+
+<p>
+  In <a href="0003-resource-model-basics.html">Lesson 3</a> you learned that
+  annotations are strongly-typed metadata attached to resources.
+  This lesson explains what annotations actually <em>do</em>: how they drive
+  manifest output, which mutation behavior to choose, and what
+  <code>ExcludeFromManifest</code> really means.
+</p>
+
+<h2>What an annotation is</h2>
+
+<p>
+  An annotation is any class that implements <code>IResourceAnnotation</code>.
+  There are no required members — the interface is a marker.
+  The annotation carries data; the code that reads it provides behavior.
+</p>
+
+<pre><code>// A simple custom annotation
+public sealed class ContainerRestartPolicyAnnotation(string policy)
+    : IResourceAnnotation
+{
+    public string Policy { get; } = policy;
+}
+
+// Attaching it
+builder.WithAnnotation(
+    new ContainerRestartPolicyAnnotation("always"),
+    ResourceAnnotationMutationBehavior.Replace);</code></pre>
+
+<p>
+  Publishers, the runtime, the dashboard, and code generators all read
+  annotations to discover capability and configuration — without knowing
+  your concrete resource type.
+</p>
+
+<h2>Mutation behavior: Replace vs accumulate</h2>
+
+<p>There are two choices when adding an annotation:</p>
+
+<table>
+  <thead><tr><th>Behavior</th><th>Use when</th><th>How to read back</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><code>ResourceAnnotationMutationBehavior.Replace</code></td>
+      <td>The last applied value wins — image tag, publish mode, restart policy, port</td>
+      <td><code>resource.TryGetLastAnnotation&lt;T&gt;(out var ann)</code></td>
+    </tr>
+    <tr>
+      <td>(omit / default)</td>
+      <td>Multiple annotations intentionally compose — env var callbacks, volume mounts, port bindings</td>
+      <td><code>resource.GetAnnotations&lt;T&gt;()</code> to enumerate all</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't use the default (accumulate) behavior for mutually exclusive settings.
+    If a user calls <code>WithDataVolume</code> twice with different names, only
+    the last name should win — use <code>Replace</code>.
+    If you forget, both annotations accumulate silently and the second call
+    appears to have no effect when the publisher reads only <code>TryGetLastAnnotation</code>.
+  </p>
+</div>
+
+<h2>How annotations drive manifest output</h2>
+
+<p>
+  The manifest publisher walks every resource and asks:
+  does it have a <code>ManifestPublishingCallbackAnnotation</code>?
+  That annotation holds a callback that writes JSON to a
+  <code>ManifestPublishingContext</code>.
+</p>
+
+<pre><code>// Adding a custom manifest callback
+builder.WithAnnotation(new ManifestPublishingCallbackAnnotation(
+    async ctx =>
+    {
+        ctx.Writer.WriteString("type", "my-custom.v0");
+        ctx.Writer.WriteString("image", resource.Image);
+
+        // If your output references other resources, register them:
+        await ctx.TryAddDependentResources(resource.ConnectionStringExpression);
+    }));</code></pre>
+
+<p>
+  Most integrations don't write this callback directly — standard types like
+  <code>ContainerResource</code> already have publishing callbacks registered
+  by the Aspire framework. You only write a custom callback when your resource
+  has a non-standard manifest shape.
+</p>
+
+<h2>Structured values in manifest output</h2>
+
+<p>
+  When your manifest callback emits a field that references another resource
+  (an endpoint, connection string, or parameter), use the value's
+  <code>IManifestExpressionProvider.ValueExpression</code> property —
+  not the resolved value:
+</p>
+
+<pre><code>ctx.Writer.WriteString(
+    "connectionString",
+    resource.ConnectionStringExpression.ValueExpression);
+// Emits something like: "{postgres.connectionString}"
+// — a manifest placeholder, not "localhost:5432"</code></pre>
+
+<p>
+  Then register the dependency so publishers can discover it:
+</p>
+
+<pre><code>await ctx.TryAddDependentResources(resource.ConnectionStringExpression);</code></pre>
+
+<h2>ExcludeFromManifest</h2>
+
+<p>
+  Resources excluded from the manifest are invisible to publishers and
+  deployment targets. The runtime still orchestrates them locally.
+</p>
+
+<p>Always exclude:</p>
+<ul>
+  <li>Dev tools and admin companions (<code>WithPgAdmin</code>, <code>WithRedisInsight</code>…)</li>
+  <li>Setup siblings (migrations, package restores, model pulls)</li>
+  <li>Run-only infrastructure that has no deployment meaning</li>
+</ul>
+
+<pre><code>appBuilder.AddResource(pgAdmin)
+          .WithImage("dpage/pgadmin4", "latest")
+          .WithParentRelationship(builder.Resource)
+          .ExcludeFromManifest();   // ← never appears in aspire publish output</code></pre>
+
+<h2>Resource names vs physical names</h2>
+
+<p>
+  The Aspire resource name is the graph identity — globally unique,
+  used in manifests as the resource key, and used for service discovery.
+  The physical name is the name on the actual service (database name,
+  queue name, cloud resource name). They are separate and must not be conflated.
+</p>
+
+<pre><code>// Resource name: "catalogdb" — graph identity, unique across the whole app
+// Physical name: databaseName ?? name — what Postgres actually calls the database
+
+var db = new PostgresDatabaseResource(
+    name: "catalogdb",          // Aspire identity
+    databaseName: "catalog",    // physical Postgres database name
+    parent: serverResource);
+</code></pre>
+
+<div class="callout do">
+  <strong>Do</strong>
+  <p>
+    Provide separate optional physical-name parameters
+    (<code>databaseName</code>, <code>queueName</code>, <code>hubName</code>)
+    that default to the Aspire resource name when not specified.
+    This lets users name the Aspire graph differently from the provider resource
+    when needed.
+  </p>
+</div>
+
+<h2>Copying annotations when transforming resources</h2>
+
+<p>
+  Some integrations replace one resource with another at run time
+  (Azure Storage swapping to Azurite). When doing this, copy over
+  annotations that should apply to the replacement resource — particularly
+  any <code>WithEnvironment</code> callbacks or endpoint annotations the
+  user may have attached:
+</p>
+
+<pre><code>// When wrapping/replacing a resource, preserve its annotations
+foreach (var annotation in originalResource.Annotations)
+{
+    replacementResource.Annotations.Add(annotation);
+}</code></pre>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't silently drop annotations during resource transformation.
+    If a user called <code>WithEnvironment</code> on the Azure resource,
+    they expect those env vars to appear on the Azurite container too.
+  </p>
+</div>
+
+<div class="primary-source">
+  <strong>Primary source</strong>
+  <a href="https://github.com/dotnet/aspire/blob/main/src/Aspire.Hosting/ApplicationModel/ResourceAnnotationExtensions.cs" target="_blank">
+    Aspire source — <code>ResourceAnnotationExtensions.cs</code>
+  </a><br>
+  Contains <code>TryGetLastAnnotation</code>, <code>GetAnnotations</code>,
+  <code>ExcludeFromManifest</code>, and <code>WithAnnotation</code>.
+  Short file, worth reading in full.
+</div>
+
+<hr>
+
+<section class="quiz">
+  <h2>Recall check</h2>
+
+  <div class="question" id="q1">
+    <p>1. A user calls <code>WithDataVolume("vol-a")</code> then <code>WithDataVolume("vol-b")</code>. Only the last call should win. Which mutation behavior must <code>WithDataVolume</code> use?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q1',false)">Default (accumulate) — the publisher reads only the last one anyway</button></li>
+      <li><button onclick="answer(this,'q1',true)">ResourceAnnotationMutationBehavior.Replace — ensures only one volume annotation exists</button></li>
+      <li><button onclick="answer(this,'q1',false)">ResourceAnnotationMutationBehavior.Merge — combines both volume names</button></li>
+      <li><button onclick="answer(this,'q1',false)">No mutation behavior is needed — annotations are immutable once added</button></li>
+    </ul>
+    <div class="feedback" id="q1-fb"></div>
+  </div>
+
+  <div class="question" id="q2">
+    <p>2. A manifest callback must emit a field referencing another resource's connection string. What should it write?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q2',false)">The resolved connection string: e.g. "localhost:5432;Database=catalog"</button></li>
+      <li><button onclick="answer(this,'q2',true)">The manifest expression from ValueExpression: e.g. "{postgres.connectionString}"</button></li>
+      <li><button onclick="answer(this,'q2',false)">The resource name as a plain string: e.g. "postgres"</button></li>
+      <li><button onclick="answer(this,'q2',false)">Nothing — connection strings are always injected automatically</button></li>
+    </ul>
+    <div class="feedback" id="q2-fb"></div>
+  </div>
+
+  <div class="question" id="q3">
+    <p>3. The Aspire resource name "catalogdb" and the Postgres database name "catalog" are the same concept. True or false?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q3',false)">True — Aspire resource names are the physical database names</button></li>
+      <li><button onclick="answer(this,'q3',true)">False — they are separate; the resource name is the graph identity, the database name is the physical Postgres name</button></li>
+      <li><button onclick="answer(this,'q3',false)">True — they must always match or service discovery breaks</button></li>
+      <li><button onclick="answer(this,'q3',false)">False — only cloud resources have separate physical names; container resources use the same name for both</button></li>
+    </ul>
+    <div class="feedback" id="q3-fb"></div>
+  </div>
+
+  <div class="question" id="q4">
+    <p>4. When Azure Storage swaps to an Azurite container at run time, what must the integration do with the original resource's annotations?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q4',false)">Discard them — the Azurite container has its own defaults</button></li>
+      <li><button onclick="answer(this,'q4',false)">Copy only the ContainerImageAnnotation — other annotations don't apply to containers</button></li>
+      <li><button onclick="answer(this,'q4',true)">Copy relevant annotations to the replacement resource so user-applied configuration is preserved</button></li>
+      <li><button onclick="answer(this,'q4',false)">Leave them on the original resource — they will be discovered there automatically</button></li>
+    </ul>
+    <div class="feedback" id="q4-fb"></div>
+  </div>
+
+  <div class="quiz-score" id="score"></div>
+</section>
+
+<div class="lesson-nav">
+  <a href="0011-security-secrets-identity.html">← Lesson 11: Security, secrets, and identity</a>
+  <a href="0013-admin-and-tool-container.html">Next: Admin and tool container archetype →</a>
+</div>
+
+<div class="teacher-prompt">
+  <strong>Ask your teacher</strong>
+  Run <code>/teach .agents/skills/hosting-integration-authoring/SKILL.md</code> and ask
+  follow-up questions — e.g. "show me what a complete custom manifest callback looks like"
+  or "when would I ever need to write my own ManifestPublishingCallbackAnnotation?"
+</div>
+
+<script>
+const correct = {
+  q1: 'ResourceAnnotationMutationBehavior.Replace — ensures only one volume annotation exists',
+  q2: 'The manifest expression from ValueExpression: e.g. "{postgres.connectionString}"',
+  q3: 'False — they are separate; the resource name is the graph identity, the database name is the physical Postgres name',
+  q4: 'Copy relevant annotations to the replacement resource so user-applied configuration is preserved',
+};
+const answered = {};
+
+function answer(btn, qid, isCorrect) {
+  if (answered[qid]) return;
+  answered[qid] = true;
+  btn.classList.add(isCorrect ? 'correct' : 'incorrect');
+  const fb = document.getElementById(qid + '-fb');
+  fb.innerHTML = isCorrect
+    ? '✓ Correct.'
+    : '✗ Not quite. The correct answer is: "' + correct[qid] + '"';
+  fb.className = 'feedback ' + (isCorrect ? 'correct' : 'incorrect');
+  btn.closest('.question').querySelectorAll('button').forEach(b => b.disabled = true);
+  if (Object.keys(answered).length === Object.keys(correct).length) {
+    const c = document.querySelectorAll('button.correct').length;
+    const el = document.getElementById('score');
+    el.textContent = 'Score: ' + c + ' / ' + Object.keys(correct).length;
+    el.style.display = 'block';
+  }
+}
+</script>
+
+</body>
+</html>

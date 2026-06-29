@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lesson 29 — Controller/Reconciler Archetype</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<div class="lesson-meta">
+  <span class="lesson-num">Lesson 29 of 32</span>
+  <span>Topic: <strong>Controller/reconciler archetype — serialized orchestration, commands, and drift</strong></span>
+  <span>⏱ ~16 min</span>
+</div>
+
+<h1>Controller/Reconciler Archetype</h1>
+
+<p>
+  Some integrations must coordinate multiple resources across lifecycle events,
+  dashboard commands, background probes, and shared external state — all
+  concurrently and idempotently. Ad-hoc event handlers race each other and leave
+  partial state. The controller/reconciler archetype provides a disciplined answer:
+  a singleton service that owns all serialized mutations.
+</p>
+
+<h2>When to use this archetype</h2>
+
+<ul>
+  <li>A run-mode provisioner that serializes provision, reprovision, reset, cancel, and delete operations across multiple resources</li>
+  <li>A deployment target controller that reconciles desired app-model state with live platform state</li>
+  <li>A local operator that reacts to dashboard commands while keeping command states accurate</li>
+  <li>Any integration where multiple callers (commands, events, background probes) contend on shared mutable state</li>
+</ul>
+
+<h2>Shape: resources stay inert, controller owns operations</h2>
+
+<table>
+  <thead><tr><th>Layer</th><th>Responsibility</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>Resource class</strong></td>
+      <td>Identity, relationships, references, initial state, command annotations — no long-running logic</td>
+    </tr>
+    <tr>
+      <td><strong>Controller service (singleton)</strong></td>
+      <td>All orchestration state, operation dispatch, dashboard command state, background probes</td>
+    </tr>
+    <tr>
+      <td><strong>Environment/control resource</strong></td>
+      <td>Aggregate status and environment-level commands — exposed when users need a single control point</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't put long-running orchestration in resource constructors or fluent extension
+    methods. Don't let every command handler and background probe mutate shared state
+    independently — that's where races happen.
+  </p>
+</div>
+
+<h2>Decision gate: do you need a queue at all?</h2>
+
+<p>
+  Centralizing lifecycle logic does <em>not</em> always mean adding a serialized queue.
+  Use the lightest shape that works:
+</p>
+
+<table>
+  <thead><tr><th>Situation</th><th>Shape to use</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>Operations are per-resource, independent, no shared mutable state</td>
+      <td><strong>Stateless lifecycle orchestrator</strong> — call methods directly from resource callbacks; Aspire's per-resource concurrency handles isolation</td>
+    </tr>
+    <tr>
+      <td>Shared external interactions but narrower primitive available (coalesced login, per-client retry)</td>
+      <td><strong>Targeted concurrency primitive</strong> — no full queue needed</td>
+    </tr>
+    <tr>
+      <td>Operations contend on shared mutable state, cancel/reset/delete workflows, drift probes, or environment-level operations</td>
+      <td><strong>Serialized control loop</strong></td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't funnel independent per-resource lifecycle callbacks through one global
+    single-reader queue. It serializes unrelated resources, increases startup
+    latency, and adds shutdown-loop failure modes. Scope serialization to the
+    smallest conflict domain.
+  </p>
+</div>
+
+<h2>Serialized control loop — the invariants</h2>
+
+<p>When a queue is warranted, these rules prevent the classic deadlock and lost-update bugs:</p>
+
+<ul>
+  <li>All public methods, dashboard commands, lifecycle callbacks, and background probes go through the same queue</li>
+  <li>Each queued item has: a typed intent, caller cancellation token, and <code>TaskCompletionSource</code> using <code>RunContinuationsAsynchronously</code></li>
+  <li>Register accepted operations before writing to the queue — rapid callers can't enqueue conflicting operations before command states refresh</li>
+  <li><strong>Never <code>await</code> while holding the controller state lock</strong></li>
+  <li>Complete every queued operation exactly once: success, failure, or cancellation</li>
+  <li>Re-enable command state in <code>finally</code> using a non-cancelable token — canceled requests must not leave commands permanently disabled</li>
+  <li>Fence writers after the reader loop exits — enqueue-and-await must fail fast, not hang on a <code>TaskCompletionSource</code> no reader can complete</li>
+</ul>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't <code>await</code> a queued operation from code already running inside
+    the single reader loop — the loop can't service the nested operation until the
+    current one returns. This includes event handlers published by the running operation.
+  </p>
+</div>
+
+<h2>Command state</h2>
+
+<pre><code>// UpdateState asks the controller — it doesn't recompute independently
+resource.AddCommand(
+    name: "reprovision",
+    displayName: "Reprovision",
+    executeCommand: (ctx, ct) => controller.EnqueueReprovision(ctx.Resource, ct),
+    updateState: ctx =>
+    {
+        // Controller is the authority on what's currently possible
+        if (controller.IsOperationActive(ctx.Resource))
+            return ResourceCommandState.Disabled;
+        return ResourceCommandState.Enabled;
+    });
+</code></pre>
+
+<ul>
+  <li>Disable commands affected by the active/queued operation; keep unaffected resource commands enabled</li>
+  <li>Keep read-only diagnostic commands enabled during operations — they help users recover</li>
+  <li>Cancel is a special command: enable only for affected resources in cancelable states; disable once cancellation has been requested</li>
+  <li>Publish no-op resource updates to refresh command state before and after operations</li>
+</ul>
+
+<h2>Idempotency and drift</h2>
+
+<ul>
+  <li>Re-read persisted and live state at operation execution time — don't trust cached state from when the operation was enqueued</li>
+  <li>Coalesce background drift probes: at most one queued or running at a time</li>
+  <li>Don't disable user commands during read-only drift probes unless the probe mutates state</li>
+  <li>Don't mark resources as drifted when there's not enough persisted state to identify live resources</li>
+  <li>Don't assume a failed operation left no external state — reconcile from observed state, not assumed state</li>
+</ul>
+
+<div class="primary-source">
+  <strong>Primary source</strong>
+  <a href="https://github.com/dotnet/aspire/tree/main/src/Aspire.Hosting.Azure" target="_blank">
+    Aspire source — <code>src/Aspire.Hosting.Azure.*</code>
+  </a><br>
+  The Azure provisioning infrastructure contains the most complete controller/reconciler
+  pattern in the Aspire repo. Look for the singleton controller service and the
+  serialized queue/channel that all operations flow through.
+</div>
+
+<hr>
+
+<section class="quiz">
+  <h2>Recall check</h2>
+
+  <div class="question" id="q1">
+    <p>1. Three independent resources each have their own provision operation. None share external state. Which controller shape should you use?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q1',false)">A global single-reader queue — all operations must be serialized for safety</button></li>
+      <li><button onclick="answer(this,'q1',true)">A stateless lifecycle orchestrator with per-resource callbacks — operations are independent so Aspire's built-in per-resource concurrency is enough</button></li>
+      <li><button onclick="answer(this,'q1',false)">Three separate singleton controllers, one per resource</button></li>
+      <li><button onclick="answer(this,'q1',false)">No controller — put provisioning logic directly in the resource constructor</button></li>
+    </ul>
+    <div class="feedback" id="q1-fb"></div>
+  </div>
+
+  <div class="question" id="q2">
+    <p>2. A dashboard command's executeCommand handler awaits <code>controller.EnqueueAndWait()</code>. That method writes to the single-reader queue and awaits a TaskCompletionSource. The current operation's event handler also calls EnqueueAndWait. What happens?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q2',false)">The nested call runs immediately on the same thread</button></li>
+      <li><button onclick="answer(this,'q2',false)">The queue detects the reentrancy and returns a cached result</button></li>
+      <li><button onclick="answer(this,'q2',true)">Deadlock — the reader loop can't service the nested operation until the outer one returns, which can't return until the nested one completes</button></li>
+      <li><button onclick="answer(this,'q2',false)">The nested operation is silently dropped and the outer operation continues</button></li>
+    </ul>
+    <div class="feedback" id="q2-fb"></div>
+  </div>
+
+  <div class="question" id="q3">
+    <p>3. A provision operation is canceled by the user. The command's finally block runs. What token should it use to re-enable the command?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q3',false)">The caller's cancellation token — same token throughout the operation</button></li>
+      <li><button onclick="answer(this,'q3',false)">A new token linked to host shutdown — clean up when the app stops</button></li>
+      <li><button onclick="answer(this,'q3',true)">A non-cancelable token — the caller token is already canceled and would prevent re-enabling the command</button></li>
+      <li><button onclick="answer(this,'q3',false)">No token — re-enabling is synchronous and doesn't need a token</button></li>
+    </ul>
+    <div class="feedback" id="q3-fb"></div>
+  </div>
+
+  <div class="question" id="q4">
+    <p>4. The reader loop has exited. A new caller calls EnqueueAndWait. What must happen?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q4',false)">The operation queues and waits indefinitely until a new reader starts</button></li>
+      <li><button onclick="answer(this,'q4',false)">The operation runs inline on the caller's thread since no reader is active</button></li>
+      <li><button onclick="answer(this,'q4',true)">The operation fails fast — writers must be fenced after loop exit so callers don't hang on a TaskCompletionSource no reader can complete</button></li>
+      <li><button onclick="answer(this,'q4',false)">The operation is silently discarded and the caller receives a success result</button></li>
+    </ul>
+    <div class="feedback" id="q4-fb"></div>
+  </div>
+
+  <div class="quiz-score" id="score"></div>
+</section>
+
+<div class="lesson-nav">
+  <a href="0028-resource-model-invariants.html">← Lesson 28: Resource model invariants</a>
+  <a href="0030-archetype-secret-provider.html">Next: Secret/credentials provider archetype →</a>
+</div>
+
+<div class="teacher-prompt">
+  <strong>Ask your teacher</strong>
+  Run <code>/teach .agents/skills/hosting-integration-authoring/SKILL.md</code> and ask
+  follow-up questions — e.g. "show me how to structure a typed operation intent for a controller queue"
+  or "when exactly should I scope serialization to per-resource vs global?"
+</div>
+
+<script>
+const correct = {
+  q1: 'A stateless lifecycle orchestrator with per-resource callbacks — operations are independent so Aspire\'s built-in per-resource concurrency is enough',
+  q2: 'Deadlock — the reader loop can\'t service the nested operation until the outer one returns, which can\'t return until the nested one completes',
+  q3: 'A non-cancelable token — the caller token is already canceled and would prevent re-enabling the command',
+  q4: 'The operation fails fast — writers must be fenced after loop exit so callers don\'t hang on a TaskCompletionSource no reader can complete',
+};
+const answered = {};
+
+function answer(btn, qid, isCorrect) {
+  if (answered[qid]) return;
+  answered[qid] = true;
+  btn.classList.add(isCorrect ? 'correct' : 'incorrect');
+  const fb = document.getElementById(qid + '-fb');
+  fb.innerHTML = isCorrect
+    ? '✓ Correct.'
+    : '✗ Not quite. The correct answer is: "' + correct[qid] + '"';
+  fb.className = 'feedback ' + (isCorrect ? 'correct' : 'incorrect');
+  btn.closest('.question').querySelectorAll('button').forEach(b => b.disabled = true);
+  if (Object.keys(answered).length === Object.keys(correct).length) {
+    const c = document.querySelectorAll('button.correct').length;
+    const el = document.getElementById('score');
+    el.textContent = 'Score: ' + c + ' / ' + Object.keys(correct).length;
+    el.style.display = 'block';
+  }
+}
+</script>
+
+</body>
+</html>

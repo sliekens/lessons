@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lesson 23 — Cross-platform Tooling</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<div class="lesson-meta">
+  <span class="lesson-num">Lesson 23 of ∞</span>
+  <span>Topic: <strong>Cross-platform tooling — Windows, macOS, Linux, and containers</strong></span>
+  <span>⏱ ~12 min</span>
+</div>
+
+<h1>Cross-platform Tooling</h1>
+
+<p>
+  A hosting integration that works only on the author's Mac is not a shipping
+  integration. Aspire runs on Windows, macOS, and Linux — and containers add
+  a fourth environment. Each axis has its own path, networking, and toolchain
+  assumptions that will silently break on other platforms unless you address them.
+</p>
+
+<h2>Path handling</h2>
+
+<p>
+  Path bugs are the most common cross-platform failure. The rules are simple
+  but must be applied consistently:
+</p>
+
+<table>
+  <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>Resolve user paths with <code>Path.GetFullPath(relative, builder.AppHostDirectory)</code></td>
+      <td>Use <code>Directory.GetCurrentDirectory()</code> as the base</td>
+    </tr>
+    <tr>
+      <td>Use <code>Path.Combine</code> for concatenating segments</td>
+      <td>Hardcode <code>/</code> or <code>\</code> separators</td>
+    </tr>
+    <tr>
+      <td>Keep working directories explicit on <code>ExecutableResource</code></td>
+      <td>Call <code>Directory.SetCurrentDirectory</code></td>
+    </tr>
+    <tr>
+      <td>Normalize case where the filesystem may be case-insensitive</td>
+      <td>Assume filesystem case sensitivity matches your dev machine</td>
+    </tr>
+  </tbody>
+</table>
+
+<pre><code>// Always resolve relative to AppHostDirectory
+var workingDirectory = Path.GetFullPath(
+    projectDirectory,            // user-supplied relative path
+    builder.AppHostDirectory);   // anchor — never CWD
+
+if (!Directory.Exists(workingDirectory))
+    throw new DistributedApplicationException(
+        $"Directory not found: '{workingDirectory}'.");</code></pre>
+
+<h2>Required tool checks</h2>
+
+<p>
+  Don't assume <code>docker</code>, <code>python</code>, <code>node</code>,
+  <code>go</code>, <code>helm</code>, or cloud CLIs are present.
+  Make the right check at the right time:
+</p>
+
+<table>
+  <thead><tr><th>Tool requirement</th><th>When to validate</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>Run-mode language runtime (<code>python</code>, <code>node</code>)</td>
+      <td>Required-command check at resource registration — fail with a helpful message and install URL</td>
+    </tr>
+    <tr>
+      <td>Publish-only build tool (<code>docker build</code>, <code>helm</code>)</td>
+      <td>In the publish pipeline step — never block <code>aspire start</code></td>
+    </tr>
+    <tr>
+      <td>Cloud CLI authentication (<code>az login</code>, <code>gcloud auth</code>)</td>
+      <td>As part of deployment validation — separate from CLI-installed check; include selected subscription/cluster in diagnostics</td>
+    </tr>
+    <tr>
+      <td>Container registry access</td>
+      <td>Before building large images — fail fast with a clear push/pull error, not mid-build</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't fail app model construction because an optional run-mode tool is missing
+    before the user has called the feature that needs it.
+    <code>builder.AddNodeApp("frontend", ".")</code> should not throw if
+    <code>node</code> is missing — that's a startup-time error, not a model-time error.
+  </p>
+</div>
+
+<h2>Shell and argument safety</h2>
+
+<p>
+  Structured argument APIs exist precisely so you don't have to think about
+  shell quoting, escaping, or Windows vs Unix syntax:
+</p>
+
+<pre><code>// Good — structured, no shell injection surface
+builder.WithArgs("--config", configPath, "--port", port.ToString());
+
+// Bad — string concatenation opens shell injection and breaks on paths with spaces
+var cmd = $"myapp --config {configPath} --port {port}";
+builder.WithArgs(cmd);  // this will break on paths containing spaces</code></pre>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't pass secrets as command-line arguments. Command lines are visible in
+    process listings on every platform. Use environment variables or
+    BuildKit secret mounts instead.
+  </p>
+</div>
+
+<h2>Platform-specific guards</h2>
+
+<p>
+  When behavior genuinely differs by OS, use explicit checks rather than
+  hoping the default works:
+</p>
+
+<pre><code>// Explicit platform guards
+if (OperatingSystem.IsWindows())
+{
+    // Windows may need explicit UTF-8 environment
+    builder.WithEnvironment("PYTHONUTF8", "1");
+}
+
+// File locking on Windows — a process can exit but its file handle
+// may stay open briefly. Don't immediately delete temp files on exit.
+// Windows also ignores executable permission bits — don't chmod
+// a file and expect it to become executable on Windows.</code></pre>
+
+<h2>Container vs host networking</h2>
+
+<p>
+  This is the most surprising cross-platform trap: <code>localhost</code> from
+  inside a container is not the host. It's the container itself.
+  The host is reachable at <code>host.docker.internal</code> (on Linux, only
+  when explicitly configured).
+</p>
+
+<table>
+  <thead><tr><th>Connection path</th><th>Use</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>Host process → host process</td>
+      <td><code>localhost</code> or the allocated host port — what Aspire provides by default</td>
+    </tr>
+    <tr>
+      <td>Container → container</td>
+      <td>Internal container endpoint — different advertised address from the host port</td>
+    </tr>
+    <tr>
+      <td>Container → host process</td>
+      <td><code>host.docker.internal</code> — never <code>localhost</code></td>
+    </tr>
+    <tr>
+      <td>Host process → container</td>
+      <td>Allocated host port via Aspire endpoint reference</td>
+    </tr>
+  </tbody>
+</table>
+
+<pre><code>// Wrong — containers can't reach localhost:5432 (that's the container itself)
+.WithEnvironment("DB_HOST", "localhost")
+
+// Right — use Aspire's endpoint abstraction so the correct address is injected
+.WithEnvironment("DB_HOST", postgres.GetEndpoint("tcp")
+                                    .Property(EndpointProperty.Host))</code></pre>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't publish host-only endpoint values into container environments.
+    An environment variable set to <code>localhost:5432</code> injected into
+    a container will cause mysterious "connection refused" errors because
+    the container's <code>localhost</code> is not the host's <code>localhost</code>.
+  </p>
+</div>
+
+<h2>Checklist before shipping a cross-platform integration</h2>
+
+<ul>
+  <li>All paths resolved via <code>AppHostDirectory</code>, none via CWD</li>
+  <li>No hardcoded path separators</li>
+  <li>Required tools validated at the right time (run vs publish)</li>
+  <li>Arguments passed via structured API, never concatenated shell commands</li>
+  <li>No secrets in command-line args</li>
+  <li>Windows file-locking and case-sensitivity edge cases considered</li>
+  <li>Container environments use endpoint references, not hardcoded <code>localhost</code></li>
+  <li>Container-to-container traffic uses internal endpoints, not host ports</li>
+</ul>
+
+<div class="primary-source">
+  <strong>Primary source</strong>
+  <a href="https://github.com/dotnet/aspire/blob/main/src/Aspire.Hosting.Python/PythonAppResourceBuilderExtensions.cs" target="_blank">
+    Aspire source — <code>PythonAppResourceBuilderExtensions.cs</code>
+  </a><br>
+  See how path resolution (<code>AppHostDirectory</code>), required-command checks,
+  and argument structuring are applied together. Also look at
+  <code>src/Aspire.Hosting.NodeJs/</code> for a second example that explicitly handles
+  Windows npm/npx differences.
+</div>
+
+<hr>
+
+<section class="quiz">
+  <h2>Recall check</h2>
+
+  <div class="question" id="q1">
+    <p>1. A user supplies a relative path <code>"./myapp"</code>. What should you resolve it against?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q1',false)">Directory.GetCurrentDirectory() — the process working directory at startup</button></li>
+      <li><button onclick="answer(this,'q1',false)">Path.GetTempPath() — a neutral platform-independent location</button></li>
+      <li><button onclick="answer(this,'q1',true)">builder.AppHostDirectory — always the correct anchor for user-supplied paths</button></li>
+      <li><button onclick="answer(this,'q1',false)">Environment.GetFolderPath(UserProfile) — the user's home directory</button></li>
+    </ul>
+    <div class="feedback" id="q1-fb"></div>
+  </div>
+
+  <div class="question" id="q2">
+    <p>2. A publish-only step requires <code>helm</code> to be installed. When should this check run?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q2',false)">At app model construction — fail fast, before the user wastes time</button></li>
+      <li><button onclick="answer(this,'q2',false)">In the resource constructor — validate all prerequisites at model time</button></li>
+      <li><button onclick="answer(this,'q2',true)">In the publish pipeline step — never block aspire start for publish-only tools</button></li>
+      <li><button onclick="answer(this,'q2',false)">In a health check — helm availability is a readiness condition</button></li>
+    </ul>
+    <div class="feedback" id="q2-fb"></div>
+  </div>
+
+  <div class="question" id="q3">
+    <p>3. A container needs to connect to a Postgres instance running as another container. Which address should be injected?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q3',false)">localhost — the container can reach itself and the host on localhost</button></li>
+      <li><button onclick="answer(this,'q3',false)">host.docker.internal — the host is always reachable at this address from any container</button></li>
+      <li><button onclick="answer(this,'q3',true)">The internal container endpoint — a different address than the host port, resolved via Aspire's endpoint abstraction</button></li>
+      <li><button onclick="answer(this,'q3',false)">127.0.0.1 — the loopback address works across all container runtimes</button></li>
+    </ul>
+    <div class="feedback" id="q3-fb"></div>
+  </div>
+
+  <div class="question" id="q4">
+    <p>4. Why must you never pass secrets as command-line arguments?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q4',false)">Command-line args are limited to 255 characters on Windows</button></li>
+      <li><button onclick="answer(this,'q4',false)">Aspire strips secrets from args before passing them to the process</button></li>
+      <li><button onclick="answer(this,'q4',true)">Command lines are visible in process listings on every platform — use environment variables or secret mounts instead</button></li>
+      <li><button onclick="answer(this,'q4',false)">The Aspire dashboard redacts all args, so secrets passed as args would be invisible to developers</button></li>
+    </ul>
+    <div class="feedback" id="q4-fb"></div>
+  </div>
+
+  <div class="quiz-score" id="score"></div>
+</section>
+
+<div class="lesson-nav">
+  <a href="0022-testing-and-readmes.html">← Lesson 22: Testing and READMEs</a>
+  <a href="0024-generated-files-and-container-files.html">Next: Generated files and container files →</a>
+</div>
+
+<div class="teacher-prompt">
+  <strong>Ask your teacher</strong>
+  Run <code>/teach .agents/skills/hosting-integration-authoring/SKILL.md</code> and ask
+  follow-up questions — e.g. "show me a required-command check with an install URL"
+  or "what's the difference between internal and host endpoint addresses in container-to-container traffic?"
+</div>
+
+<script>
+const correct = {
+  q1: 'builder.AppHostDirectory — always the correct anchor for user-supplied paths',
+  q2: 'In the publish pipeline step — never block aspire start for publish-only tools',
+  q3: 'The internal container endpoint — a different address than the host port, resolved via Aspire\'s endpoint abstraction',
+  q4: 'Command lines are visible in process listings on every platform — use environment variables or secret mounts instead',
+};
+const answered = {};
+
+function answer(btn, qid, isCorrect) {
+  if (answered[qid]) return;
+  answered[qid] = true;
+  btn.classList.add(isCorrect ? 'correct' : 'incorrect');
+  const fb = document.getElementById(qid + '-fb');
+  fb.innerHTML = isCorrect
+    ? '✓ Correct.'
+    : '✗ Not quite. The correct answer is: "' + correct[qid] + '"';
+  fb.className = 'feedback ' + (isCorrect ? 'correct' : 'incorrect');
+  btn.closest('.question').querySelectorAll('button').forEach(b => b.disabled = true);
+  if (Object.keys(answered).length === Object.keys(correct).length) {
+    const c = document.querySelectorAll('button.correct').length;
+    const el = document.getElementById('score');
+    el.textContent = 'Score: ' + c + ' / ' + Object.keys(correct).length;
+    el.style.display = 'block';
+  }
+}
+</script>
+
+</body>
+</html>
