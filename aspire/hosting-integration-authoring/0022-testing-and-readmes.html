@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script>try{var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lesson 22 — Testing and READMEs</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/toc.js" defer></script>
+  <link rel="stylesheet" href="assets/syntax.css">
+  <script src="assets/highlight.min.js" defer></script>
+  <script src="assets/hljs-init.js" defer></script>
+  <script src="assets/nav.js" defer></script>
+</head>
+<body>
+
+<div class="lesson-meta">
+  <span class="lesson-num">Lesson 22 of 32</span>
+  <span>Topic: <strong>Testing and READMEs — proving your integration works and documenting it</strong></span>
+  <span>⏱ ~15 min</span>
+</div>
+
+<h1>Testing and READMEs</h1>
+
+<p>
+  An integration that works in the author's head is not an integration.
+  This lesson covers what to test, what not to test, and how to write a
+  README that is actually useful to AppHost authors.
+</p>
+
+<h2>What to test</h2>
+
+<p>A complete integration test suite covers five surfaces:</p>
+
+<table>
+  <thead><tr><th>Surface</th><th>What to assert</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>App model shape</strong></td>
+      <td>Resource type and name, annotations, endpoint names/schemes/target ports, container image/tag/registry, health check registration, parent-child registration, physical-name defaults</td>
+    </tr>
+    <tr>
+      <td><strong>Connection properties</strong></td>
+      <td>Connection string expressions, connection property names and values, URI/JDBC formats, parent-child property inheritance</td>
+    </tr>
+    <tr>
+      <td><strong>Mode behavior</strong></td>
+      <td>Run-mode-only resources absent from publish manifest; publish-only resources hidden from run model; <code>RunAsEmulator</code>, <code>AsExisting</code>, <code>PublishAsExisting</code> behavior</td>
+    </tr>
+    <tr>
+      <td><strong>Generated artifacts</strong></td>
+      <td>Manifest JSON, Bicep, Compose, Kubernetes YAML, Dockerfiles — snapshot when shape matters</td>
+    </tr>
+    <tr>
+      <td><strong>Real container behavior</strong></td>
+      <td>Actual container startup, credential-enforced readiness, a simple protocol operation (PING, SELECT 1, GET)</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>App model tests — no live services needed</h2>
+
+<p>
+  Most integration tests are pure app model tests. They build a
+  <code>DistributedApplication</code>, call the integration's fluent APIs,
+  and assert on the resulting resource graph — no containers, no network:
+</p>
+
+<pre><code>[Fact]
+public void AddRedis_RegistersResourceWithCorrectDefaults()
+{
+    var builder = DistributedApplication.CreateBuilder();
+
+    var redis = builder.AddRedis("cache");
+
+    // Resource shape
+    Assert.Equal("cache", redis.Resource.Name);
+    Assert.IsType&lt;RedisResource&gt;(redis.Resource);
+
+    // Endpoint
+    var endpoint = redis.Resource.GetEndpoint("tcp");
+    Assert.Equal(6379, endpoint.TargetPort);
+    Assert.Null(endpoint.Port); // host port should be null — Aspire allocates
+
+    // Image annotation
+    Assert.True(redis.Resource.TryGetLastAnnotation&lt;ContainerImageAnnotation&gt;(out var img));
+    Assert.Equal("redis", img!.Image);
+
+    // Health check registered
+    Assert.True(redis.Resource.TryGetLastAnnotation&lt;HealthCheckAnnotation&gt;(out _));
+}</code></pre>
+
+<h2>Mode behavior tests</h2>
+
+<p>
+  Test that run-only resources (companions, setup siblings) do not appear
+  in publish output, and that publish-only annotations do not affect run mode:
+</p>
+
+<pre><code>[Fact]
+public async Task WithPgAdmin_ExcludedFromManifest()
+{
+    var builder = DistributedApplication.CreateBuilder();
+    builder.AddPostgres("pg").WithPgAdmin();
+
+    using var app = builder.Build();
+    var manifest = await ManifestUtils.GetManifestAsync(app);
+
+    // PgAdmin should not appear in publish output
+    Assert.False(manifest.ContainsKey("pgadmin"));
+    // Postgres should still appear
+    Assert.True(manifest.ContainsKey("pg"));
+}
+
+[Fact]
+public void RunAsEmulator_NoOpInPublishMode()
+{
+    var builder = DistributedApplication.CreateBuilder(
+        new DistributedApplicationOptions { PublishingMode = "manifest" });
+
+    var storage = builder.AddAzureStorage("storage")
+                         .RunAsEmulator();
+
+    // In publish mode, no Azurite container should be added
+    Assert.DoesNotContain(builder.Resources,
+        r => r is AzuriteResource);
+}</code></pre>
+
+<h2>Connection string expression tests</h2>
+
+<pre><code>[Fact]
+public void AddPostgres_ConnectionStringExpression_IsStructured()
+{
+    var builder = DistributedApplication.CreateBuilder();
+    var pg = builder.AddPostgres("pg");
+
+    // Must be a ReferenceExpression — not a plain string
+    var expr = pg.Resource.ConnectionStringExpression;
+    Assert.NotNull(expr);
+
+    // The expression must reference the endpoint — not a literal "localhost"
+    Assert.Contains(
+        pg.Resource.PrimaryEndpoint,
+        expr.GetReferences().OfType&lt;EndpointReference&gt;());
+}</code></pre>
+
+<h2>Real container tests — what they prove</h2>
+
+<p>
+  App model tests can't verify that the container image actually works,
+  that credentials are passed correctly, or that the health check fires
+  at the right moment. Container tests cover these:
+</p>
+
+<ul>
+  <li>Container starts and the health check passes</li>
+  <li>Connection string resolves to a working address</li>
+  <li>A simple protocol operation succeeds (proves auth is wired correctly)</li>
+  <li>Data volume persists data across restarts (if the integration has <code>WithDataVolume</code>)</li>
+</ul>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't use fixed ports in tests unless you're specifically testing fixed-port
+    behavior. Fixed ports cause test parallelism failures when two tests try to
+    bind the same port simultaneously.
+  </p>
+</div>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't rely on log text for readiness when structured readiness is available.
+    "Started" in a log line is fragile — the health check is the contract.
+  </p>
+</div>
+
+<h2>What not to test</h2>
+
+<ul>
+  <li>Live external services in unit tests</li>
+  <li>Publish and deploy as one path — they are separate and both can fail independently</li>
+  <li>Snapshot tests as proof that a deployment target accepts the artifact — a correct YAML file can still be rejected by the cluster</li>
+  <li>Global mutable state (<code>Directory.SetCurrentDirectory</code>, static fields) without cleanup</li>
+</ul>
+
+<h2>README structure</h2>
+
+<p>
+  Hosting integration READMEs are for AppHost authors, not consuming-app developers.
+  They explain how to add the resource to the graph — not how to configure DI
+  or inject clients.
+</p>
+
+<h3>Required sections, in order</h3>
+
+<ol>
+  <li><strong><code># {Technology} hosting integration</code></strong></li>
+  <li><strong>Short description</strong> — "Use this integration to model, configure, and orchestrate…"</li>
+  <li><strong><code>## Getting started</code></strong> — <code>aspire add Aspire.Hosting.{Technology}</code></li>
+  <li><strong><code>## Usage example</code></strong> — minimal AppHost code with <code>WithReference</code></li>
+  <li><strong><code>## Connection properties</code></strong> — one table per resource shape showing property names, how they become env vars</li>
+  <li><strong><code>## Additional documentation</code></strong></li>
+  <li><strong><code>## Feedback &amp; contributing</code></strong></li>
+  <li>Trademark notice if required</li>
+</ol>
+
+<h3>Usage example rules</h3>
+
+<ul>
+  <li>Show the minimal common path — <code>AddPostgres</code> → <code>AddDatabase</code> → <code>WithReference</code></li>
+  <li>Use variable names that match the technology (<code>var postgres</code>, not <code>var db1</code>)</li>
+  <li>Include both C# and TypeScript when APIs are exported for polyglot AppHosts</li>
+  <li>Show child resources when they are the primary usage path</li>
+</ul>
+
+<pre><code>## Usage example
+
+```csharp
+var builder = DistributedApplication.CreateBuilder(args);
+
+var postgres = builder.AddPostgres("postgres")
+                      .AddDatabase("catalogdb");
+
+builder.AddProject&lt;Projects.CatalogApi&gt;("api")
+       .WithReference(postgres);
+
+builder.Build().Run();
+```</code></pre>
+
+<h3>Connection properties table</h3>
+
+<p>
+  Explain that connection properties become environment variables named
+  <code>[RESOURCE]_[PROPERTY]</code>. List exactly what gets injected:
+</p>
+
+<pre><code>## Connection properties
+
+| Property | Environment variable | Example value |
+| --- | --- | --- |
+| Host | DB_HOST | localhost |
+| Port | DB_PORT | 5432 |
+| Username | DB_USERNAME | postgres |
+| Password | DB_PASSWORD | (generated) |
+| DatabaseName | DB_DATABASENAME | catalogdb |
+| Uri | DB_URI | postgres://postgres:pass@localhost:5432/catalogdb |</code></pre>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't document consuming-app DI setup (<code>services.AddNpgsqlDataSource</code>)
+    in the hosting README. That belongs in the client integration README
+    (<code>Aspire.Npgsql</code>), not here.
+  </p>
+</div>
+
+<div class="primary-source">
+  <strong>Primary source</strong>
+  <a href="https://github.com/dotnet/aspire/blob/main/src/Aspire.Hosting.Redis/README.md" target="_blank">
+    Aspire source — <code>src/Aspire.Hosting.Redis/README.md</code>
+  </a><br>
+  The Redis hosting README is a clean example of the required structure.
+  Also look at <code>tests/Aspire.Hosting.Redis.Tests/</code> to see the
+  corresponding app model and container test patterns.
+</div>
+
+<hr>
+
+<section class="quiz">
+  <h2>Recall check</h2>
+
+  <div class="question" id="q1">
+    <p>1. What does an app model test need in order to run?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q1',false)">Docker running — resources must be started to test them</button></li>
+      <li><button onclick="answer(this,'q1',false)">A live database — connection strings can't be tested without a real target</button></li>
+      <li><button onclick="answer(this,'q1',true)">Nothing external — app model tests build the resource graph and assert on annotations, no containers needed</button></li>
+      <li><button onclick="answer(this,'q1',false)">The Aspire CLI — aspire run must be invoked to populate the model</button></li>
+    </ul>
+    <div class="feedback" id="q1-fb"></div>
+  </div>
+
+  <div class="question" id="q2">
+    <p>2. A snapshot test confirms the generated Kubernetes YAML is correct. Does this prove the deployment target will accept it?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q2',false)">Yes — if the YAML is structurally correct it will be accepted</button></li>
+      <li><button onclick="answer(this,'q2',false)">Yes — snapshot tests validate both format and target acceptance</button></li>
+      <li><button onclick="answer(this,'q2',true)">No — the cluster can still reject a structurally valid artifact; smoke tests against a real cluster are needed</button></li>
+      <li><button onclick="answer(this,'q2',false)">No — snapshot tests only check line count, not content</button></li>
+    </ul>
+    <div class="feedback" id="q2-fb"></div>
+  </div>
+
+  <div class="question" id="q3">
+    <p>3. What does a hosting integration README describe?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q3',false)">How to configure DI in the consuming app (AddNpgsqlDataSource, etc.)</button></li>
+      <li><button onclick="answer(this,'q3',false)">How to configure health checks and telemetry in the consuming app</button></li>
+      <li><button onclick="answer(this,'q3',true)">How to model, configure, and orchestrate the resource in the AppHost</button></li>
+      <li><button onclick="answer(this,'q3',false)">The internal implementation details of the resource class</button></li>
+    </ul>
+    <div class="feedback" id="q3-fb"></div>
+  </div>
+
+  <div class="question" id="q4">
+    <p>4. Two integration tests both try to start a Redis container on port 6379. What will happen and how should you fix it?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q4',false)">Both tests run fine — Docker handles port conflicts automatically</button></li>
+      <li><button onclick="answer(this,'q4',false)">The second test waits for the first to finish — tests are always sequential</button></li>
+      <li><button onclick="answer(this,'q4',true)">One test fails with a port conflict — use null host port so Aspire allocates a free port per test</button></li>
+      <li><button onclick="answer(this,'q4',false)">Both tests fail — fixed ports are never allowed in tests</button></li>
+    </ul>
+    <div class="feedback" id="q4-fb"></div>
+  </div>
+
+  <div class="quiz-score" id="score"></div>
+</section>
+
+<div class="lesson-nav">
+  <a href="0021-dashboard-ux.html">← Lesson 21: Dashboard UX</a>
+  <a href="0023-cross-platform-tooling.html">Next: Cross-platform tooling →</a>
+</div>
+<script>
+const correct = {
+  q1: 'Nothing external — app model tests build the resource graph and assert on annotations, no containers needed',
+  q2: 'No — the cluster can still reject a structurally valid artifact; smoke tests against a real cluster are needed',
+  q3: 'How to model, configure, and orchestrate the resource in the AppHost',
+  q4: 'One test fails with a port conflict — use null host port so Aspire allocates a free port per test',
+};
+const answered = {};
+
+function answer(btn, qid, isCorrect) {
+  if (answered[qid]) return;
+  answered[qid] = true;
+  btn.classList.add(isCorrect ? 'correct' : 'incorrect');
+  const fb = document.getElementById(qid + '-fb');
+  fb.innerHTML = isCorrect
+    ? '✓ Correct.'
+    : '✗ Not quite. The correct answer is: "' + correct[qid] + '"';
+  fb.className = 'feedback ' + (isCorrect ? 'correct' : 'incorrect');
+  btn.closest('.question').querySelectorAll('button').forEach(b => b.disabled = true);
+  if (Object.keys(answered).length === Object.keys(correct).length) {
+    const c = document.querySelectorAll('button.correct').length;
+    const el = document.getElementById('score');
+    el.textContent = 'Score: ' + c + ' / ' + Object.keys(correct).length;
+    el.style.display = 'block';
+  }
+}
+</script>
+
+</body>
+</html>

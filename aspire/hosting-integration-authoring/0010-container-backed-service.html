@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script>try{var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lesson 10 — Container-Backed Service Archetype</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/toc.js" defer></script>
+  <link rel="stylesheet" href="assets/syntax.css">
+  <script src="assets/highlight.min.js" defer></script>
+  <script src="assets/hljs-init.js" defer></script>
+  <script src="assets/nav.js" defer></script>
+</head>
+<body>
+
+<div class="lesson-meta">
+  <span class="lesson-num">Lesson 10 of 32</span>
+  <span>Topic: <strong>Container-backed service archetype — putting it all together</strong></span>
+  <span>⏱ ~20 min</span>
+</div>
+
+<h1>Container-Backed Service Archetype</h1>
+
+<p>
+  This is the most common integration type: a service that runs as a Docker container
+  locally and that workloads connect to via <code>WithReference</code>.
+  Databases, caches, message brokers, search engines, vector stores — all follow
+  this archetype.
+</p>
+
+<p>
+  This lesson is a synthesis. Every rule applied here was introduced in
+  <a href="0001-what-is-a-hosting-integration.html">lessons 1</a>–<a href="0009-run-publish-deploy-modes.html">9</a>.
+  If anything looks unfamiliar, those lessons are the reference.
+</p>
+
+<h2>Classification (selector matrix)</h2>
+
+<table>
+  <thead><tr><th>Axis</th><th>Value</th></tr></thead>
+  <tbody>
+    <tr><td>Shape</td><td>Container-backed service (<code>ContainerResource</code>)</td></tr>
+    <tr><td>Lifecycle</td><td>Run-capable publish/deploy participant</td></tr>
+    <tr><td>Role</td><td>Service dependency — referenced by workloads via <code>WithReference</code></td></tr>
+    <tr><td>Structure</td><td>Standalone; often also parent-child and/or companion</td></tr>
+  </tbody>
+</table>
+
+<h2>The complete checklist</h2>
+
+<p>Walk through these in order when authoring or reviewing this archetype.</p>
+
+<h3>1. Resource class</h3>
+
+<ul>
+  <li>Extends <code>ContainerResource</code></li>
+  <li>Implements <code>IResourceWithConnectionString</code></li>
+  <li>Constructor captures only name and credentials — no behavior</li>
+  <li><code>ConnectionStringExpression</code> uses <code>ReferenceExpression.Create</code> — never a resolved string</li>
+  <li>Credentials are <code>ParameterResource</code>s, not plain strings</li>
+</ul>
+
+<h3>2. <code>Add{Technology}</code> method</h3>
+
+<ul>
+  <li>Validates <code>builder</code> and <code>name</code></li>
+  <li>Creates default credentials with <code>CreateDefaultPasswordParameter</code></li>
+  <li>Calls <code>builder.AddResource(resource)</code></li>
+  <li>Chains: image, endpoint (with <code>int? port = null</code>), environment, health check, OTLP exporter</li>
+  <li>Uses a container image tags class — no inline string literals for tags</li>
+</ul>
+
+<h3>3. Health check</h3>
+
+<ul>
+  <li>Proves the service protocol is ready, not just that a TCP port is open</li>
+  <li>Uses configured credentials when authentication is part of readiness</li>
+  <li>Zero side effects — observational only</li>
+</ul>
+
+<h3>4. Volumes</h3>
+
+<ul>
+  <li><code>WithDataVolume</code> for named Docker volumes — name via <code>VolumeNameGenerator.Generate(builder, "data")</code></li>
+  <li><code>WithDataBindMount</code> for host-path scenarios</li>
+</ul>
+
+<h3>5. Admin companion (if applicable)</h3>
+
+<ul>
+  <li><code>With{Tool}</code> on the parent builder, returns the parent builder</li>
+  <li>Preconfigured to connect to the parent (host, port, credentials as deferred expressions)</li>
+  <li><code>ExcludeFromManifest()</code> + <code>WithParentRelationship</code></li>
+</ul>
+
+<h2>A worked example: Valkey (Redis-compatible cache)</h2>
+
+<p>
+  Valkey is a Redis fork. It's a clean, minimal container-backed service with
+  no credentials by default — ideal for illustrating the archetype without
+  credential complexity.
+</p>
+
+<pre><code>// ── Resource class ──────────────────────────────────────────────────────────
+
+public sealed class ValkeyResource(string name)
+    : ContainerResource(name), IResourceWithConnectionString
+{
+    internal const string PrimaryEndpointName = "tcp";
+
+    private EndpointReference? _primaryEndpoint;
+
+    public EndpointReference PrimaryEndpoint =>
+        _primaryEndpoint ??= new EndpointReference(this, PrimaryEndpointName);
+
+    public ReferenceExpression ConnectionStringExpression =>
+        ReferenceExpression.Create(
+            $"{PrimaryEndpoint.Property(EndpointProperty.Host)}:"
+          + $"{PrimaryEndpoint.Property(EndpointProperty.Port)}"
+        );
+}
+
+// ── Image tags ───────────────────────────────────────────────────────────────
+
+internal static class ValkeyContainerImageTags
+{
+    internal const string Registry = "docker.io";
+    internal const string Image    = "valkey/valkey";
+    internal const string Tag      = "8.1";
+}
+
+// ── Extension methods ────────────────────────────────────────────────────────
+
+public static class ValkeyResourceBuilderExtensions
+{
+    public static IResourceBuilder&lt;ValkeyResource&gt; AddValkey(
+        this IDistributedApplicationBuilder builder,
+        [ResourceName] string name,
+        int? port = null)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentException.ThrowIfNullOrEmpty(name);
+
+        var resource = new ValkeyResource(name);
+
+        return builder
+            .AddResource(resource)
+            .WithImage(ValkeyContainerImageTags.Image,
+                       ValkeyContainerImageTags.Tag)
+            .WithImageRegistry(ValkeyContainerImageTags.Registry)
+            .WithEndpoint(port: port,
+                          targetPort: 6379,
+                          name: ValkeyResource.PrimaryEndpointName)
+            .WithOtlpExporter()
+            .WithHealthCheck(new ValkeyHealthCheck(resource));
+    }
+
+    public static IResourceBuilder&lt;ValkeyResource&gt; WithDataVolume(
+        this IResourceBuilder&lt;ValkeyResource&gt; builder,
+        string? name = null,
+        bool isReadOnly = false)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+
+        return builder.WithVolume(
+            name ?? VolumeNameGenerator.Generate(builder, "data"),
+            "/data",
+            isReadOnly);
+    }
+}</code></pre>
+
+<h2>Credentials: use <code>CreateDefaultPasswordParameter</code></h2>
+
+<p>
+  When the service requires a password (Postgres, MongoDB, RabbitMQ…),
+  never generate a random string directly. Use the Aspire helper so the
+  credential is a <code>ParameterResource</code> that stays structured:
+</p>
+
+<pre><code>public static IResourceBuilder&lt;PostgresServerResource&gt; AddPostgres(
+    this IDistributedApplicationBuilder builder,
+    [ResourceName] string name,
+    IResourceBuilder&lt;ParameterResource&gt;? userName = null,
+    IResourceBuilder&lt;ParameterResource&gt;? password = null,
+    int? port = null)
+{
+    ArgumentNullException.ThrowIfNull(builder);
+    ArgumentException.ThrowIfNullOrEmpty(name);
+
+    password ??= builder.CreateDefaultPasswordParameter($"{name}-password");
+
+    var resource = new PostgresServerResource(name,
+                       userName?.Resource,
+                       password.Resource);
+
+    return builder.AddResource(resource)
+                  .WithImage(PostgresContainerImageTags.Image,
+                             PostgresContainerImageTags.Tag)
+                  .WithEndpoint(port: port, targetPort: 5432, name: "tcp")
+                  .WithEnvironment("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256")
+                  .WithEnvironment("POSTGRES_INITDB_ARGS", "--auth-host=scram-sha-256")
+                  .WithEnvironment(ctx =>
+                  {
+                      ctx.EnvironmentVariables["POSTGRES_USER"]     = resource.UserNameReference;
+                      ctx.EnvironmentVariables["POSTGRES_PASSWORD"] = resource.PasswordParameter;
+                  })
+                  .WithHealthCheck(new PostgresHealthCheck(resource))
+                  .WithOtlpExporter();
+}</code></pre>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't add a password to the connection string unless the underlying service is
+    actually configured to require that credential. If you generate a password but
+    don't pass it to the container (via an env var, config file, or command flag),
+    the connection string will include a credential the server doesn't know about.
+  </p>
+</div>
+
+<h2>Health checks: prove the protocol, not just the port</h2>
+
+<p>
+  A TCP-port check passes the moment the container opens a socket — often before
+  the service is ready to accept real client operations. Use a protocol-level check:
+</p>
+
+<table>
+  <thead><tr><th>Service</th><th>Right check</th><th>Wrong check</th></tr></thead>
+  <tbody>
+    <tr><td>Redis / Valkey</td><td>Send <code>PING</code>, expect <code>+PONG</code></td><td>TCP connect to port 6379</td></tr>
+    <tr><td>PostgreSQL</td><td>Open a connection with credentials, run <code>SELECT 1</code></td><td>TCP connect to port 5432</td></tr>
+    <tr><td>RabbitMQ</td><td>HTTP GET <code>/api/health/checks/aliveness</code> with credentials</td><td>TCP connect to port 5672</td></tr>
+  </tbody>
+</table>
+
+<div class="primary-source">
+  <strong>Primary source</strong>
+  <a href="https://github.com/dotnet/aspire/blob/main/src/Aspire.Hosting.Valkey/ValkeyBuilderExtensions.cs" target="_blank">
+    Aspire source — <code>ValkeyBuilderExtensions.cs</code> and <code>ValkeyResource.cs</code>
+  </a><br>
+  The cleanest minimal example. Compare with
+  <code>src/Aspire.Hosting.PostgreSQL/</code> to see the same archetype with
+  credentials, parent-child databases, and a companion (PgAdmin).
+</div>
+
+<hr>
+
+<section class="quiz">
+  <h2>Recall check</h2>
+
+  <div class="question" id="q1">
+    <p>1. How should the host port parameter be declared in <code>Add{Technology}</code>?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q1',false)">int port — required, no default</button></li>
+      <li><button onclick="answer(this,'q1',false)">int port = 0 — zero means "auto"</button></li>
+      <li><button onclick="answer(this,'q1',true)">int? port = null — null lets Aspire allocate a free port</button></li>
+      <li><button onclick="answer(this,'q1',false)">string? port = null — parsed at startup</button></li>
+    </ul>
+    <div class="feedback" id="q1-fb"></div>
+  </div>
+
+  <div class="question" id="q2">
+    <p>2. The service requires a password. How should you generate the default credential?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q2',false)">Guid.NewGuid().ToString("N") — a random string in the constructor</button></li>
+      <li><button onclick="answer(this,'q2',false)">A hardcoded default like "admin" for easy local use</button></li>
+      <li><button onclick="answer(this,'q2',true)">builder.CreateDefaultPasswordParameter — keeps it as a ParameterResource</button></li>
+      <li><button onclick="answer(this,'q2',false)">Environment.GetEnvironmentVariable — read from the developer's machine</button></li>
+    </ul>
+    <div class="feedback" id="q2-fb"></div>
+  </div>
+
+  <div class="question" id="q3">
+    <p>3. A TCP port-open check passes as soon as the Redis container starts. Why is this insufficient?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q3',false)">TCP checks don't work inside Docker networks</button></li>
+      <li><button onclick="answer(this,'q3',true)">Redis opens the socket before it can process commands — consumers need the service to respond to PING, not just accept a connection</button></li>
+      <li><button onclick="answer(this,'q3',false)">TCP checks bypass the health check system entirely</button></li>
+      <li><button onclick="answer(this,'q3',false)">TCP checks are not cancellation-aware</button></li>
+    </ul>
+    <div class="feedback" id="q3-fb"></div>
+  </div>
+
+  <div class="question" id="q4">
+    <p>4. You add a password parameter and include it in the connection string, but forget to pass it to the container via an environment variable. What happens?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q4',false)">Aspire detects the mismatch and throws at startup</button></li>
+      <li><button onclick="answer(this,'q4',false)">The container generates its own password and ignores the one in the connection string</button></li>
+      <li><button onclick="answer(this,'q4',true)">The connection string includes a credential the server doesn't know about — connections fail at runtime</button></li>
+      <li><button onclick="answer(this,'q4',false)">The health check catches it before ResourceReadyEvent fires</button></li>
+    </ul>
+    <div class="feedback" id="q4-fb"></div>
+  </div>
+
+  <div class="quiz-score" id="score"></div>
+</section>
+
+<div class="lesson-nav">
+  <a href="0009-run-publish-deploy-modes.html">← Lesson 9: Run / publish / deploy modes</a>
+  <a href="0011-security-secrets-identity.html">Next: Security, secrets, and identity →</a>
+</div>
+<script>
+const correct = {
+  q1: 'int? port = null — null lets Aspire allocate a free port',
+  q2: 'builder.CreateDefaultPasswordParameter — keeps it as a ParameterResource',
+  q3: 'Redis opens the socket before it can process commands — consumers need the service to respond to PING, not just accept a connection',
+  q4: 'The connection string includes a credential the server doesn\'t know about — connections fail at runtime',
+};
+const answered = {};
+
+function answer(btn, qid, isCorrect) {
+  if (answered[qid]) return;
+  answered[qid] = true;
+  btn.classList.add(isCorrect ? 'correct' : 'incorrect');
+  const fb = document.getElementById(qid + '-fb');
+  fb.innerHTML = isCorrect
+    ? '✓ Correct.'
+    : '✗ Not quite. The correct answer is: "' + correct[qid] + '"';
+  fb.className = 'feedback ' + (isCorrect ? 'correct' : 'incorrect');
+  btn.closest('.question').querySelectorAll('button').forEach(b => b.disabled = true);
+  if (Object.keys(answered).length === Object.keys(correct).length) {
+    const c = document.querySelectorAll('button.correct').length;
+    const el = document.getElementById('score');
+    el.textContent = 'Score: ' + c + ' / ' + Object.keys(correct).length;
+    el.style.display = 'block';
+  }
+}
+</script>
+
+</body>
+</html>

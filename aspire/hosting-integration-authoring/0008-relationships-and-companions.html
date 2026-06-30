@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script>try{var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lesson 8 — Relationships and Companions</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/toc.js" defer></script>
+  <link rel="stylesheet" href="assets/syntax.css">
+  <script src="assets/highlight.min.js" defer></script>
+  <script src="assets/hljs-init.js" defer></script>
+  <script src="assets/nav.js" defer></script>
+</head>
+<body>
+
+<div class="lesson-meta">
+  <span class="lesson-num">Lesson 8 of 32</span>
+  <span>Topic: <strong>Relationships and companions — parent-child, waits, and dev tools</strong></span>
+  <span>⏱ ~15 min</span>
+</div>
+
+<h1>Relationships and Companions</h1>
+
+<p>
+  The app model is a graph. Edges in that graph are not just visual — they control
+  lifecycle ordering, connection inheritance, and what shows up in deployment output.
+  Using the wrong relationship type produces silent misbehavior.
+</p>
+
+<h2>Four kinds of relationship</h2>
+
+<table>
+  <thead><tr><th>API</th><th>Meaning</th><th>Lifecycle impact</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><code>IResourceWithParent&lt;TParent&gt;</code></td>
+      <td>True ownership — child is a domain subresource of the parent (a database on a server, a queue in a broker)</td>
+      <td>Child is destroyed with the parent; child delegates connection/auth to the parent</td>
+    </tr>
+    <tr>
+      <td><code>WithParentRelationship(parent)</code></td>
+      <td>Visual/semantic grouping in the dashboard — "this resource belongs next to that one"</td>
+      <td>None — display only</td>
+    </tr>
+    <tr>
+      <td><code>WithRelationship(parent, "Label")</code></td>
+      <td>Custom named semantic relationship — not ownership</td>
+      <td>None by default; label is available for tooling</td>
+    </tr>
+    <tr>
+      <td><code>WaitFor</code> / <code>WaitForCompletion</code></td>
+      <td>Startup ordering — one resource waits until another is ready or finished</td>
+      <td>Holds the waiting resource in <em>Waiting</em> state until the dependency is satisfied</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't assume <code>WithParentRelationship</code> controls lifecycle.
+    It only affects how the dashboard groups resources.
+    For real lifecycle containment, implement <code>IResourceWithParent&lt;TParent&gt;</code>.
+  </p>
+</div>
+
+<h2>Parent-child resources</h2>
+
+<p>
+  Use parent-child when the child is a <em>domain subresource owned by the parent</em>:
+  a Postgres database on a Postgres server, a Kafka topic on a Kafka broker,
+  an Azure Blob container on an Azure Storage account.
+</p>
+
+<pre><code>// Child resource — implements IResourceWithParent
+public sealed class PostgresDatabaseResource(
+    string name,
+    string databaseName,
+    PostgresServerResource parent)
+    : Resource(name),
+      IResourceWithParent&lt;PostgresServerResource&gt;,
+      IResourceWithConnectionString
+{
+    public PostgresServerResource Parent { get; } = parent;
+    public string DatabaseName { get; } = databaseName;
+
+    public ReferenceExpression ConnectionStringExpression =>
+        ReferenceExpression.Create(
+            $"{Parent.ConnectionStringExpression};Database={DatabaseName}"
+        );
+}
+
+// Child factory — lives on the parent builder, not the top-level builder
+public static IResourceBuilder&lt;PostgresDatabaseResource&gt; AddDatabase(
+    this IResourceBuilder&lt;PostgresServerResource&gt; builder,
+    [ResourceName] string name,
+    string? databaseName = null)
+{
+    ArgumentNullException.ThrowIfNull(builder);
+    ArgumentException.ThrowIfNullOrEmpty(name);
+
+    var db = new PostgresDatabaseResource(
+        name,
+        databaseName ?? name,   // physical name defaults to resource name
+        builder.Resource);
+
+    return builder.ApplicationBuilder.AddResource(db);
+}</code></pre>
+
+<div class="callout do">
+  <strong>Do</strong>
+  <p>
+    Use globally unique Aspire resource names and separate physical names.
+    <code>"catalogdb"</code> is the Aspire graph identity; <code>databaseName ?? name</code>
+    is the actual database name on the server. They can differ.
+  </p>
+</div>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't put child creation on the top-level <code>IDistributedApplicationBuilder</code>.
+    <code>builder.AddDatabase(...)</code> makes no sense without knowing which server.
+    The child factory belongs on <code>IResourceBuilder&lt;PostgresServerResource&gt;</code>.
+  </p>
+</div>
+
+<h2>Admin/dev companion containers</h2>
+
+<p>
+  A companion is a dev-only tool container attached to a parent service —
+  PgAdmin for Postgres, RedisInsight for Redis, Adminer for MySQL.
+  The pattern is always the same:
+</p>
+
+<ul>
+  <li>Exposed via <code>With{Tool}</code> on the parent builder</li>
+  <li>Returns the <em>original parent builder</em> (not the companion's builder)</li>
+  <li>Calls <code>.ExcludeFromManifest()</code> — companions never ship to production</li>
+  <li>Adds <code>WithParentRelationship</code> so the dashboard groups it correctly</li>
+</ul>
+
+<pre><code>public static IResourceBuilder&lt;PostgresServerResource&gt; WithPgAdmin(
+    this IResourceBuilder&lt;PostgresServerResource&gt; builder,
+    int? hostPort = null)
+{
+    ArgumentNullException.ThrowIfNull(builder);
+
+    // Avoid creating a duplicate if called twice
+    var appBuilder = builder.ApplicationBuilder;
+    if (appBuilder.Resources.OfType&lt;PgAdminContainerResource&gt;().Any())
+        return builder;
+
+    var pgAdmin = new PgAdminContainerResource("pgadmin");
+
+    appBuilder.AddResource(pgAdmin)
+              .WithImage("dpage/pgadmin4", "latest")
+              .WithEndpoint(port: hostPort, targetPort: 80, name: "http")
+              .WithEnvironment("PGADMIN_DEFAULT_EMAIL", "admin@domain.com")
+              .WithEnvironment("PGADMIN_DEFAULT_PASSWORD", "admin")
+              .WithParentRelationship(builder.Resource)
+              .ExcludeFromManifest();  // dev tool — never publish
+
+    return builder;  // &lt;-- returns the PARENT builder, not pgAdmin's builder
+}</code></pre>
+
+<h2>Standalone utility containers</h2>
+
+<p>
+  Some tools (like Adminer, which can inspect any database) are not owned by
+  one parent. They are top-level utilities:
+</p>
+
+<ul>
+  <li>Exposed via top-level <code>Add{Tool}</code> on <code>IDistributedApplicationBuilder</code></li>
+  <li>Return the existing builder on repeat calls (singleton)</li>
+  <li>Still call <code>.ExcludeFromManifest()</code></li>
+</ul>
+
+<pre><code>public static IResourceBuilder&lt;AdminerContainerResource&gt; AddAdminer(
+    this IDistributedApplicationBuilder builder,
+    int? hostPort = null)
+{
+    ArgumentNullException.ThrowIfNull(builder);
+
+    // Singleton — return existing if already added
+    var existing = builder.Resources
+                          .OfType&lt;AdminerContainerResource&gt;()
+                          .FirstOrDefault();
+    if (existing is not null)
+        return builder.CreateResourceBuilder(existing);
+
+    var adminer = new AdminerContainerResource("adminer");
+    return builder.AddResource(adminer)
+                  .WithImage("adminer", "latest")
+                  .WithEndpoint(port: hostPort, targetPort: 8080, name: "http")
+                  .ExcludeFromManifest();
+}</code></pre>
+
+<h2>Setup siblings</h2>
+
+<p>
+  A setup sibling is a run-mode-only resource that prepares a workload before it
+  starts — running <code>go mod tidy</code>, installing Python packages,
+  pulling a model, restoring packages. Rules:
+</p>
+
+<ul>
+  <li>Created only in run mode (guard with <code>IsRunMode</code>)</li>
+  <li>Named predictably: <code>{resource}-setup</code> or <code>{resource}-mod-tidy</code></li>
+  <li>Marked <code>.ExcludeFromManifest()</code></li>
+  <li>Main resource waits with <code>.WaitForCompletion(sibling)</code></li>
+</ul>
+
+<pre><code>// In the With* fluent method that triggers setup:
+if (builder.ApplicationBuilder.ExecutionContext.IsRunMode)
+{
+    var setup = new GoModTidyResource($"{builder.Resource.Name}-mod-tidy",
+                                      builder.Resource.WorkingDirectory);
+    builder.ApplicationBuilder
+           .AddResource(setup)
+           .ExcludeFromManifest();
+
+    builder.WaitForCompletion(setup);
+}</code></pre>
+
+<div class="primary-source">
+  <strong>Primary source</strong>
+  <a href="https://github.com/dotnet/aspire/blob/main/src/Aspire.Hosting.PostgreSQL/PostgresBuilderExtensions.cs" target="_blank">
+    Aspire source — <code>PostgresBuilderExtensions.cs</code>
+  </a><br>
+  Contains <code>AddDatabase</code> (parent-child) and <code>WithPgAdmin</code> (companion)
+  side by side. The best single file for seeing both patterns in production code.
+</div>
+
+<hr>
+
+<section class="quiz">
+  <h2>Recall check</h2>
+
+  <div class="question" id="q1">
+    <p>1. What should <code>With{Tool}</code> (a companion method) return?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q1',false)">IResourceBuilder&lt;ToolResource&gt; — the companion's builder</button></li>
+      <li><button onclick="answer(this,'q1',true)">IResourceBuilder&lt;TParent&gt; — the original parent builder</button></li>
+      <li><button onclick="answer(this,'q1',false)">void — companions have no meaningful return</button></li>
+      <li><button onclick="answer(this,'q1',false)">IResourceBuilder&lt;IResource&gt; — the base interface</button></li>
+    </ul>
+    <div class="feedback" id="q1-fb"></div>
+  </div>
+
+  <div class="question" id="q2">
+    <p>2. Which interface provides true lifecycle containment between a child and its parent?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q2',false)">WithParentRelationship</button></li>
+      <li><button onclick="answer(this,'q2',false)">WithRelationship</button></li>
+      <li><button onclick="answer(this,'q2',true)">IResourceWithParent&lt;TParent&gt;</button></li>
+      <li><button onclick="answer(this,'q2',false)">WaitFor</button></li>
+    </ul>
+    <div class="feedback" id="q2-fb"></div>
+  </div>
+
+  <div class="question" id="q3">
+    <p>3. A companion container should always call which method to prevent it appearing in deployment output?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q3',false)">WithParentRelationship</button></li>
+      <li><button onclick="answer(this,'q3',false)">WaitForCompletion</button></li>
+      <li><button onclick="answer(this,'q3',true)">ExcludeFromManifest</button></li>
+      <li><button onclick="answer(this,'q3',false)">IResourceWithoutLifetime</button></li>
+    </ul>
+    <div class="feedback" id="q3-fb"></div>
+  </div>
+
+  <div class="question" id="q4">
+    <p>4. A database admin UI can connect to any database, not just one specific server. Should it be a companion (<code>With{Tool}</code>) or a standalone utility (<code>Add{Tool}</code>)?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q4',false)">Companion — it's always attached to a specific parent</button></li>
+      <li><button onclick="answer(this,'q4',true)">Standalone utility — one instance serves many resources; use Add{Tool} with singleton logic</button></li>
+      <li><button onclick="answer(this,'q4',false)">Either — the choice doesn't matter for admin UIs</button></li>
+      <li><button onclick="answer(this,'q4',false)">Neither — admin UIs should always be top-level required resources</button></li>
+    </ul>
+    <div class="feedback" id="q4-fb"></div>
+  </div>
+
+  <div class="quiz-score" id="score"></div>
+</section>
+
+<div class="lesson-nav">
+  <a href="0007-endpoint-resolution.html">← Lesson 7: Endpoint resolution</a>
+  <a href="0009-run-publish-deploy-modes.html">Next: Run / publish / deploy modes →</a>
+</div>
+<script>
+const correct = {
+  q1: 'IResourceBuilder&lt;TParent&gt; — the original parent builder',
+  q2: 'IResourceWithParent&lt;TParent&gt;',
+  q3: 'ExcludeFromManifest',
+  q4: 'Standalone utility — one instance serves many resources; use Add{Tool} with singleton logic',
+};
+const answered = {};
+
+function answer(btn, qid, isCorrect) {
+  if (answered[qid]) return;
+  answered[qid] = true;
+  btn.classList.add(isCorrect ? 'correct' : 'incorrect');
+  const fb = document.getElementById(qid + '-fb');
+  fb.innerHTML = isCorrect
+    ? '✓ Correct.'
+    : '✗ Not quite. The correct answer is: ' + correct[qid];
+  fb.className = 'feedback ' + (isCorrect ? 'correct' : 'incorrect');
+  btn.closest('.question').querySelectorAll('button').forEach(b => b.disabled = true);
+  if (Object.keys(answered).length === Object.keys(correct).length) {
+    const c = document.querySelectorAll('button.correct').length;
+    const el = document.getElementById('score');
+    el.textContent = 'Score: ' + c + ' / ' + Object.keys(correct).length;
+    el.style.display = 'block';
+  }
+}
+</script>
+
+</body>
+</html>

@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script>try{var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Aspire Hosting Integration Authoring — Course Index</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <style>
+    .course-header { margin-bottom: 3rem; }
+    .course-header p { color: var(--muted); font-family: sans-serif; font-size: 0.95rem; margin: 0.4rem 0 0; }
+
+    .module { margin: 2.5rem 0; }
+    .module-title {
+      font-family: sans-serif;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.4rem;
+      margin-bottom: 0.8rem;
+    }
+
+    .lesson-list { list-style: none; padding: 0; margin: 0; }
+    .lesson-list li {
+      display: flex;
+      align-items: baseline;
+      gap: 0.75rem;
+      padding: 0.45rem 0;
+      border-bottom: 1px solid #f0f0f0;
+    }
+    .lesson-list li:last-child { border-bottom: none; }
+
+    .lesson-num-badge {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--muted);
+      min-width: 2.2rem;
+      flex-shrink: 0;
+    }
+    .lesson-title { font-weight: 600; font-size: 0.92rem; }
+    .lesson-title a { color: var(--ink); text-decoration: none; }
+    .lesson-title a:hover { color: var(--accent); text-decoration: underline; }
+    .lesson-subtitle {
+      font-family: sans-serif;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 0.05rem;
+    }
+    .lesson-body { flex: 1; min-width: 0; }
+
+    .index-footer {
+      margin-top: 3.5rem;
+      padding-top: 1.5rem;
+      border-top: 1px solid var(--border);
+      font-family: sans-serif;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+  </style>
+  <link rel="stylesheet" href="assets/syntax.css">
+  <script src="assets/highlight.min.js" defer></script>
+  <script src="assets/hljs-init.js" defer></script>
+  <script src="assets/nav.js" defer></script>
+</head>
+<body>
+
+<div class="course-header">
+  <div class="lesson-meta">
+    <span class="lesson-num">Aspire Integration Authoring</span>
+    <span>32 lessons · beginner to advanced</span>
+  </div>
+  <h1>Hosting Integration Authoring</h1>
+  <p>
+    A complete course on building .NET Aspire hosting integrations —
+    from the data/behavior split to production deployment targets.
+    Each lesson is self-contained with code examples, a quiz, and a primary source.
+  </p>
+</div>
+
+<!-- ── Module 1: Foundations ── -->
+<section class="module">
+  <p class="module-title">Module 1 — Foundations</p>
+  <ul class="lesson-list">
+    <li>
+      <span class="lesson-num-badge">01</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0001-what-is-a-hosting-integration.html">What is a hosting integration?</a></div>
+        <div class="lesson-subtitle">Data/behavior split · inert resources · fluent extension methods · minimal example</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">02</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0002-selector-matrix.html">Selector matrix</a></div>
+        <div class="lesson-subtitle">Four classification axes · resource shape · lifecycle · role · structure</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">03</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0003-resource-model-basics.html">Resource model basics</a></div>
+        <div class="lesson-subtitle">Base types · Add* vs With* contracts · annotations · naming conventions</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">04</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0004-capability-interfaces.html">Capability interfaces</a></div>
+        <div class="lesson-subtitle">IResourceWithConnectionString · IResourceWithEndpoints · IResourceWithoutLifetime · nine interfaces</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">05</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0005-lifecycle-events.html">Lifecycle events</a></div>
+        <div class="lesson-subtitle">Five events in order · when to hook each · health check side-effect ban</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">06</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0006-structured-values.html">Structured values</a></div>
+        <div class="lesson-subtitle">ReferenceExpression · EndpointReference · ConnectionStringReference · IValueWithReferences</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">07</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0007-endpoint-resolution.html">Endpoint resolution</a></div>
+        <div class="lesson-subtitle">targetPort vs host port · naming conventions · host-vs-container addressing · IsAllocated</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">08</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0008-relationships-and-companions.html">Relationships and companions</a></div>
+        <div class="lesson-subtitle">Parent-child · WithParentRelationship · WaitFor · companion pattern · setup siblings</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">09</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0009-run-publish-deploy-modes.html">Run, publish, and deploy modes</a></div>
+        <div class="lesson-subtitle">IsPublishMode branching · RunAs* no-op in publish · PublishAs* no-op in run</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">10</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0010-container-backed-service.html">Container-backed service archetype</a></div>
+        <div class="lesson-subtitle">Full checklist · Valkey example · CreateDefaultPasswordParameter · protocol health checks</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">11</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0011-security-secrets-identity.html">Security, secrets, and identity</a></div>
+        <div class="lesson-subtitle">ParameterResource as carrier · WithEnvironment callback · BuildKit secret mounts · Azure RBAC</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">12</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0012-annotations-and-manifest.html">Annotations and manifest</a></div>
+        <div class="lesson-subtitle">Replace vs accumulate · ManifestPublishingCallbackAnnotation · resource vs physical names</div>
+      </div>
+    </li>
+  </ul>
+</section>
+
+<!-- ── Module 2: Archetypes ── -->
+<section class="module">
+  <p class="module-title">Module 2 — Archetypes</p>
+  <ul class="lesson-list">
+    <li>
+      <span class="lesson-num-badge">13</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0013-admin-and-tool-container.html">Admin and tool container archetype</a></div>
+        <div class="lesson-subtitle">Companion vs singleton · preconfiguration with deferred expressions · dedup pattern</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">14</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0014-setup-and-migration-helper.html">Setup and migration helper archetype</a></div>
+        <div class="lesson-subtitle">Four fixed steps · ExcludeFromManifest · WaitForCompletion · idempotency</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">15</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0015-external-cloud-reference.html">External cloud reference archetype</a></div>
+        <div class="lesson-subtitle">Plain Resource + IResourceWithoutLifetime · upfront validation · opt-in health checks</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">16</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0016-sidecar-and-middleware.html">Sidecar and middleware archetype</a></div>
+        <div class="lesson-subtitle">Annotation-driven · idempotency marker guard · wait propagation · publish-mode metadata</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">17</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0017-tunnel-and-webhook-bridge.html">Tunnel and webhook bridge archetype</a></div>
+        <div class="lesson-subtitle">host.docker.internal · facade resources · stdout parsing with regex and cancellation</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">18</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0018-azure-provisioning.html">Azure provisioning archetype</a></div>
+        <div class="lesson-subtitle">AzureProvisioningResource · RunAsEmulator no-op · connection property branching · AsExisting</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">19</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0019-language-executable-app.html">Language executable app archetype</a></div>
+        <div class="lesson-subtitle">ExecutableResource · AppHostDirectory resolution · setup siblings · Dockerfile rules</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">20</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0020-polyglot-exports.html">Polyglot exports</a></div>
+        <div class="lesson-subtitle">[AspireExport] · union solution · DTO pattern · internal adapter · generated SDK inspection</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">21</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0021-dashboard-ux.html">Dashboard UX</a></div>
+        <div class="lesson-subtitle">WithUrlForEndpoint · DetailsOnly · resource commands · ResourceNotificationService · facade state</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">29</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0029-archetype-controller-reconciler.html">Controller/reconciler archetype</a></div>
+        <div class="lesson-subtitle">Stateless vs queued · control loop invariants · command state · idempotency · drift</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">30</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0030-archetype-secret-provider.html">Secret/credentials provider archetype</a></div>
+        <div class="lesson-subtitle">Late-bound secrets · lifecycle hooks · idempotent provisioning · management vs workload credentials</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">31</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0031-archetype-deployment-target-publisher.html">Deployment target/publisher archetype</a></div>
+        <div class="lesson-subtitle">Environment resources · PublishAs APIs · pipeline steps · artifact rules · tooling wrapper</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">32</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0032-archetype-overlay-configuration.html">Overlay/configuration object archetype</a></div>
+        <div class="lesson-subtitle">Configuration without a runtime resource · explicit wiring methods · Orleans pattern</div>
+      </div>
+    </li>
+  </ul>
+</section>
+
+<!-- ── Module 3: Shipping ── -->
+<section class="module">
+  <p class="module-title">Module 3 — Shipping</p>
+  <ul class="lesson-list">
+    <li>
+      <span class="lesson-num-badge">22</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0022-testing-and-readmes.html">Testing and READMEs</a></div>
+        <div class="lesson-subtitle">Five test surfaces · app model tests · mode behavior tests · README 8-section structure</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">23</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0023-cross-platform-tooling.html">Cross-platform tooling</a></div>
+        <div class="lesson-subtitle">AppHostDirectory · structured args · platform guards · container vs host networking</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">24</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0024-generated-files-and-container-files.html">Generated files and container files</a></div>
+        <div class="lesson-subtitle">BeforeResourceStartedEvent · WithContainerFiles · WithInitFiles · embedded resources</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">25</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0025-package-and-discoverability.html">Package and discoverability</a></div>
+        <div class="lesson-subtitle">Aspire.Hosting.{Technology} naming · preview posture · aspire add · centralized image constants</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">26</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0026-compatibility-and-deprecation.html">Compatibility and deprecation</a></div>
+        <div class="lesson-subtitle">Experimental → stable → obsolete · actionable messages · what must never change silently</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">27</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0027-deployment-production-readiness.html">Deployment and production readiness</a></div>
+        <div class="lesson-subtitle">Concept mapping · maturity levels · publish vs deploy · ownership model · stabilization gate</div>
+      </div>
+    </li>
+    <li>
+      <span class="lesson-num-badge">28</span>
+      <div class="lesson-body">
+        <div class="lesson-title"><a href="0028-resource-model-invariants.html">Resource model invariants</a></div>
+        <div class="lesson-subtitle">Names vs physical names · constructor purity · annotation invariants · identity by name</div>
+      </div>
+    </li>
+  </ul>
+</section>
+
+<div class="index-footer">
+  32 lessons covering every concept in the Aspire hosting integration authoring skill.
+  Each lesson builds on the previous — start at lesson 1 if you're new,
+  or jump to any lesson by topic.
+</div>
+
+</body>
+</html>

@@ -1,0 +1,163 @@
+/* Syntax highlighting — custom theme for Aspire Integration Authoring course.
+   Colors are derived from the course's own semantic palette so code
+   feels in-system rather than pasted from a generic editor. */
+
+/* Base — transparent so <pre> background shows through */
+.hljs { color: #1a1a1a; background: transparent; }
+
+/* Control / language primitives → accent purple */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-doctag            { color: #5b48c4; font-weight: 600; }
+
+/* Data / string values → "do" green */
+.hljs-string,
+.hljs-template-variable,
+.hljs-regexp            { color: #1a7340; }
+
+/* Interpolated string {} interior — slightly darker green */
+.hljs-subst             { color: #145a30; }
+
+/* Specific values → numbers, true/false/null */
+.hljs-number,
+.hljs-literal           { color: #9b1c1c; }
+
+/* Annotations / attributes / preprocessor → "note" gold */
+.hljs-meta,
+.hljs-meta .hljs-keyword,
+.hljs-selector-attr,
+.hljs-selector-pseudo   { color: #7a5c00; }
+
+/* User-defined type names, class names, built-ins → dark blue */
+.hljs-type,
+.hljs-built_in,
+.hljs-title.class_,
+.hljs-title.class_.inherited__ { color: #1a4d91; }
+
+/* Function and method names in declarations */
+.hljs-title,
+.hljs-title.function_   { color: #1a4d91; font-weight: 500; }
+
+/* Attributes in HTML/XML */
+.hljs-attr,
+.hljs-attribute         { color: #7a5c00; }
+
+/* Tag names in HTML/XML */
+.hljs-tag,
+.hljs-name              { color: #5b48c4; }
+
+/* Comments → muted, italic */
+.hljs-comment,
+.hljs-quote             { color: #888; font-style: italic; }
+
+/* Variables — inherit default text color */
+.hljs-variable,
+.hljs-template-tag,
+.hljs-params            { color: #1a1a1a; }
+
+/* Operators, punctuation — neutral */
+.hljs-operator,
+.hljs-punctuation       { color: #555; }
+
+/* Deletion / addition for diffs */
+.hljs-deletion          { color: #9b1c1c; }
+.hljs-addition          { color: #1a7340; }
+
+/* Emphasis */
+.hljs-emphasis          { font-style: italic; }
+.hljs-strong            { font-weight: 700; }
+
+/* Dark mode overrides — complete token coverage */
+/* Colours chosen for contrast on --code-bg:#242422 / --surface:#1c1c1a    */
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .hljs {
+    color: #dddbd7; background: transparent;
+  }
+  html:not([data-theme="light"]) .hljs-keyword,
+  html:not([data-theme="light"]) .hljs-selector-tag,
+  html:not([data-theme="light"]) .hljs-doctag,
+  html:not([data-theme="light"]) .hljs-tag,
+  html:not([data-theme="light"]) .hljs-name          { color: #b39dfa; font-weight: 600; }
+
+  html:not([data-theme="light"]) .hljs-string,
+  html:not([data-theme="light"]) .hljs-template-variable,
+  html:not([data-theme="light"]) .hljs-regexp        { color: #7ec8a0; }
+  html:not([data-theme="light"]) .hljs-subst         { color: #5fb584; }
+
+  html:not([data-theme="light"]) .hljs-number,
+  html:not([data-theme="light"]) .hljs-literal       { color: #f08080; }
+
+  html:not([data-theme="light"]) .hljs-meta,
+  html:not([data-theme="light"]) .hljs-meta .hljs-keyword,
+  html:not([data-theme="light"]) .hljs-selector-attr,
+  html:not([data-theme="light"]) .hljs-selector-pseudo,
+  html:not([data-theme="light"]) .hljs-attr,
+  html:not([data-theme="light"]) .hljs-attribute     { color: #e2b85a; }
+
+  html:not([data-theme="light"]) .hljs-type,
+  html:not([data-theme="light"]) .hljs-built_in,
+  html:not([data-theme="light"]) .hljs-title.class_,
+  html:not([data-theme="light"]) .hljs-title.class_.inherited__ { color: #7eb8f5; }
+
+  html:not([data-theme="light"]) .hljs-title,
+  html:not([data-theme="light"]) .hljs-title.function_ { color: #89c4f4; font-weight: 500; }
+
+  html:not([data-theme="light"]) .hljs-variable,
+  html:not([data-theme="light"]) .hljs-template-tag,
+  html:not([data-theme="light"]) .hljs-params        { color: #dddbd7; }
+
+  html:not([data-theme="light"]) .hljs-operator,
+  html:not([data-theme="light"]) .hljs-punctuation   { color: #8b949e; }
+
+  html:not([data-theme="light"]) .hljs-comment,
+  html:not([data-theme="light"]) .hljs-quote         { color: #6b7280; font-style: italic; }
+
+  html:not([data-theme="light"]) .hljs-deletion      { color: #f08080; }
+  html:not([data-theme="light"]) .hljs-addition      { color: #7ec8a0; }
+}
+
+html[data-theme="dark"] .hljs {
+  color: #dddbd7; background: transparent;
+}
+html[data-theme="dark"] .hljs-keyword,
+html[data-theme="dark"] .hljs-selector-tag,
+html[data-theme="dark"] .hljs-doctag,
+html[data-theme="dark"] .hljs-tag,
+html[data-theme="dark"] .hljs-name          { color: #b39dfa; font-weight: 600; }
+
+html[data-theme="dark"] .hljs-string,
+html[data-theme="dark"] .hljs-template-variable,
+html[data-theme="dark"] .hljs-regexp        { color: #7ec8a0; }
+html[data-theme="dark"] .hljs-subst         { color: #5fb584; }
+
+html[data-theme="dark"] .hljs-number,
+html[data-theme="dark"] .hljs-literal       { color: #f08080; }
+
+html[data-theme="dark"] .hljs-meta,
+html[data-theme="dark"] .hljs-meta .hljs-keyword,
+html[data-theme="dark"] .hljs-selector-attr,
+html[data-theme="dark"] .hljs-selector-pseudo,
+html[data-theme="dark"] .hljs-attr,
+html[data-theme="dark"] .hljs-attribute     { color: #e2b85a; }
+
+html[data-theme="dark"] .hljs-type,
+html[data-theme="dark"] .hljs-built_in,
+html[data-theme="dark"] .hljs-title.class_,
+html[data-theme="dark"] .hljs-title.class_.inherited__ { color: #7eb8f5; }
+
+html[data-theme="dark"] .hljs-title,
+html[data-theme="dark"] .hljs-title.function_ { color: #89c4f4; font-weight: 500; }
+
+html[data-theme="dark"] .hljs-variable,
+html[data-theme="dark"] .hljs-template-tag,
+html[data-theme="dark"] .hljs-params        { color: #dddbd7; }
+
+html[data-theme="dark"] .hljs-operator,
+html[data-theme="dark"] .hljs-punctuation   { color: #8b949e; }
+
+html[data-theme="dark"] .hljs-comment,
+html[data-theme="dark"] .hljs-quote         { color: #6b7280; font-style: italic; }
+
+html[data-theme="dark"] .hljs-deletion      { color: #f08080; }
+html[data-theme="dark"] .hljs-addition      { color: #7ec8a0; }

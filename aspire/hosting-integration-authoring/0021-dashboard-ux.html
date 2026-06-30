@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script>try{var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lesson 21 — Dashboard UX</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/toc.js" defer></script>
+  <link rel="stylesheet" href="assets/syntax.css">
+  <script src="assets/highlight.min.js" defer></script>
+  <script src="assets/hljs-init.js" defer></script>
+  <script src="assets/nav.js" defer></script>
+</head>
+<body>
+
+<div class="lesson-meta">
+  <span class="lesson-num">Lesson 21 of 32</span>
+  <span>Topic: <strong>Dashboard UX — URLs, commands, logs, and icons</strong></span>
+  <span>⏱ ~12 min</span>
+</div>
+
+<h1>Dashboard UX</h1>
+
+<p>
+  The Aspire dashboard is a developer's window into the running application.
+  What your integration exposes there — or hides — shapes the daily experience
+  of everyone using it. Good dashboard UX is calm: the right things are visible,
+  the noise is suppressed, and every user-facing action is clear and safe.
+</p>
+
+<h2>Icons and display names</h2>
+
+<p>
+  Set an icon when a clear existing icon matches the technology.
+  Use names and relationships that make parent-child and companion grouping obvious:
+</p>
+
+<pre><code>builder.AddResource(resource)
+       .WithImage("redis/redis-stack", "latest")
+       .WithIconName("database-redis")    // well-known icon name
+       .WithEndpoint(...);</code></pre>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't show setup siblings, deployment-only resources, or internal implementation
+    containers as first-class dashboard entries. If a resource is excluded from the
+    manifest with <code>ExcludeFromManifest()</code>, consider whether it also needs
+    to be hidden from the run dashboard with a hidden/excluded annotation.
+  </p>
+</div>
+
+<h2>URLs: primary vs diagnostic</h2>
+
+<p>
+  The dashboard shows URLs in a resource's summary panel. The rule is simple:
+  only user-facing URLs belong in summary; diagnostic, health, and metrics
+  endpoints belong in details-only display.
+</p>
+
+<pre><code>// Primary URL — shown in summary
+builder.WithUrlForEndpoint("http", url =>
+{
+    url.DisplayText = "Open app";
+});
+
+// Diagnostic URL — details panel only
+builder.WithUrlForEndpoint("metrics", url =>
+{
+    url.DisplayText = "Prometheus metrics";
+    url.DisplayLocation = UrlDisplayLocation.DetailsOnly;
+});</code></pre>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't expose health check endpoints as primary app URLs.
+    A URL labeled <code>/health</code> in the summary tells the developer
+    nothing useful — it should only be visible in details if needed at all.
+  </p>
+</div>
+
+<h2>Resource commands</h2>
+
+<p>
+  Commands are user-triggered actions on a resource — restart, flush cache,
+  trigger migration, open admin UI. They appear as buttons in the dashboard.
+</p>
+
+<h3>What makes a good command</h3>
+
+<ul>
+  <li><strong>Name and display name</strong> describe the action, not the implementation</li>
+  <li><strong>Precondition validation</strong> — return a disabled or unavailable state when the command can't run rather than failing with an error after the user clicks</li>
+  <li><strong>Cancellation</strong> — always accept and forward the <code>CancellationToken</code></li>
+  <li><strong>Logging</strong> — write progress to resource logs so the user can see what's happening</li>
+  <li><strong>Structured result</strong> — return a result the dashboard (and agents) can inspect</li>
+</ul>
+
+<pre><code>resource.AddCommand(
+    name: "flush-cache",
+    displayName: "Flush cache",
+    executeCommand: async (context, ct) =>
+    {
+        // Validate precondition
+        if (!context.Resource.TryGetLastAnnotation&lt;ConnectionStringAnnotation&gt;(out _))
+            return CommandResults.Failure("No connection configured.");
+
+        context.Logger.LogInformation("Flushing Redis cache on {Name}…",
+            context.Resource.Name);
+
+        await FlushAsync(context.Resource, ct);
+
+        context.Logger.LogInformation("Cache flushed.");
+        return CommandResults.Success();
+    },
+    updateState: context =>
+    {
+        // Disable the command while a flush is already running
+        return context.ResourceSnapshot.State?.Text == "Flushing"
+            ? ResourceCommandState.Disabled
+            : ResourceCommandState.Enabled;
+    });</code></pre>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't add destructive commands without clear naming. A button labelled
+    "Reset" is dangerous without knowing what it resets. Use "Delete all data"
+    or "Factory reset" — specificity forces the developer to think before clicking.
+  </p>
+</div>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't rely on dashboard command disabling as the only concurrency guard.
+    The dashboard might show a stale state and let two commands run simultaneously.
+    Enforce conflict protection in the command handler itself.
+  </p>
+</div>
+
+<h2>Notifications and resource logs</h2>
+
+<p>
+  Two mechanisms communicate state to the developer:
+</p>
+
+<table>
+  <thead><tr><th>Mechanism</th><th>Use for</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><code>ResourceNotificationService</code></td>
+      <td>State transitions the user needs to see in the dashboard status column (Starting, Running, Failed, Stopped)</td>
+    </tr>
+    <tr>
+      <td>Resource logger</td>
+      <td>Human-readable progress during setup, migration, or command execution — appears in the resource's Logs tab</td>
+    </tr>
+  </tbody>
+</table>
+
+<pre><code>// State transition — visible in the dashboard status column
+await notificationService.PublishUpdateAsync(resource, s => s with
+{
+    State = new ResourceStateSnapshot("Migrating", KnownResourceStateStyles.Info)
+});
+
+// Progress logging — visible in the Logs tab
+logger.LogInformation("Applying migration {Migration}…", migrationName);</code></pre>
+
+<h3>Facade resources need manual state management</h3>
+
+<p>
+  Normal resources (containers, executables) get their state updated automatically
+  by DCP. Facade resources have no DCP process — their owner must publish state
+  transitions explicitly:
+</p>
+
+<pre><code>// When the owner starts — mark facade as starting
+// When the owner is ready and external URL is known — mark facade running
+// When the owner stops — mark facade stopped AND deactivate its URLs</code></pre>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't leave dashboard URLs active for endpoints that are no longer reachable.
+    When a tunnel stops, its facade endpoints should be marked inactive so the
+    developer doesn't click a broken link.
+  </p>
+</div>
+
+<h2>Admin companion display</h2>
+
+<p>
+  Companions should feel grouped with their parent:
+</p>
+
+<ul>
+  <li>Call <code>WithParentRelationship(builder.Resource)</code> so the companion is nested under the parent in the dashboard</li>
+  <li>Use a clear companion name: <code>pgadmin</code> not <code>container-abc123</code></li>
+  <li>Don't make users hunt for a random standalone container to find the admin UI</li>
+</ul>
+
+<pre><code>appBuilder.AddResource(pgAdmin)
+          .WithImage("dpage/pgadmin4", "latest")
+          .WithEndpoint(port: hostPort, targetPort: 80, name: "http")
+          .WithParentRelationship(builder.Resource)  // groups in dashboard
+          .WithUrlForEndpoint("http", url =>
+          {
+              url.DisplayText = "Open PgAdmin";
+          })
+          .ExcludeFromManifest();</code></pre>
+
+<h2>Log quality rules</h2>
+
+<ul>
+  <li>Keep logs actionable — "Database migration failed: table 'users' already exists" not "Error -1"</li>
+  <li>Redact secrets in log messages</li>
+  <li>Don't emit noisy informational logs for every internal callback</li>
+  <li>Don't close the resource log stream while setup work is still running</li>
+</ul>
+
+<div class="primary-source">
+  <strong>Primary source</strong>
+  <a href="https://learn.microsoft.com/en-us/dotnet/aspire/fundamentals/dashboard/overview" target="_blank">
+    Microsoft Learn — .NET Aspire dashboard overview
+  </a><br>
+  Shows what developers actually see. Browse the dashboard of a running Aspire
+  app to understand how URLs, state, logs, and commands surface before designing
+  your integration's dashboard output.
+</div>
+
+<hr>
+
+<section class="quiz">
+  <h2>Recall check</h2>
+
+  <div class="question" id="q1">
+    <p>1. A resource exposes an HTTP endpoint, a <code>/health</code> endpoint, and a <code>/metrics</code> endpoint. Which should appear in the dashboard summary panel?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q1',false)">All three — developers need access to every endpoint</button></li>
+      <li><button onclick="answer(this,'q1',false)">The /health and /metrics endpoints — diagnostic URLs are more useful than the app itself</button></li>
+      <li><button onclick="answer(this,'q1',true)">Only the primary HTTP endpoint — /health and /metrics belong in details-only display</button></li>
+      <li><button onclick="answer(this,'q1',false)">None — URLs should only appear when explicitly requested by the developer</button></li>
+    </ul>
+    <div class="feedback" id="q1-fb"></div>
+  </div>
+
+  <div class="question" id="q2">
+    <p>2. A command button is disabled in the dashboard while a flush is running. Is the dashboard disable sufficient to prevent concurrent flushes?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q2',false)">Yes — the dashboard always reflects live state accurately</button></li>
+      <li><button onclick="answer(this,'q2',false)">Yes — disabled commands cannot be triggered through any code path</button></li>
+      <li><button onclick="answer(this,'q2',true)">No — enforce conflict protection in the command handler itself; the dashboard may show stale state</button></li>
+      <li><button onclick="answer(this,'q2',false)">No — commands should be removed from the resource entirely while running</button></li>
+    </ul>
+    <div class="feedback" id="q2-fb"></div>
+  </div>
+
+  <div class="question" id="q3">
+    <p>3. A tunnel facade resource's owner process has stopped. What must the integration do to the facade's dashboard URLs?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q3',false)">Leave them active — they may reconnect when the tunnel restarts</button></li>
+      <li><button onclick="answer(this,'q3',false)">Remove the facade resource entirely from the dashboard</button></li>
+      <li><button onclick="answer(this,'q3',true)">Mark the URLs inactive and publish a stopped state for the facade resource</button></li>
+      <li><button onclick="answer(this,'q3',false)">Change the URL display text to indicate the tunnel is stopped</button></li>
+    </ul>
+    <div class="feedback" id="q3-fb"></div>
+  </div>
+
+  <div class="question" id="q4">
+    <p>4. Which mechanism should you use to show "Migrating…" in the dashboard status column?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q4',false)">resource logger — logger.LogInformation("Migrating…")</button></li>
+      <li><button onclick="answer(this,'q4',false)">A health check that returns Degraded while migrating</button></li>
+      <li><button onclick="answer(this,'q4',true)">ResourceNotificationService.PublishUpdateAsync with a custom state snapshot</button></li>
+      <li><button onclick="answer(this,'q4',false)">WithUrlForEndpoint with DisplayText = "Migrating…"</button></li>
+    </ul>
+    <div class="feedback" id="q4-fb"></div>
+  </div>
+
+  <div class="quiz-score" id="score"></div>
+</section>
+
+<div class="lesson-nav">
+  <a href="0020-polyglot-exports.html">← Lesson 20: Polyglot exports</a>
+  <a href="0022-testing-and-readmes.html">Next: Testing and READMEs →</a>
+</div>
+<script>
+const correct = {
+  q1: 'Only the primary HTTP endpoint — /health and /metrics belong in details-only display',
+  q2: 'No — enforce conflict protection in the command handler itself; the dashboard may show stale state',
+  q3: 'Mark the URLs inactive and publish a stopped state for the facade resource',
+  q4: 'ResourceNotificationService.PublishUpdateAsync with a custom state snapshot',
+};
+const answered = {};
+
+function answer(btn, qid, isCorrect) {
+  if (answered[qid]) return;
+  answered[qid] = true;
+  btn.classList.add(isCorrect ? 'correct' : 'incorrect');
+  const fb = document.getElementById(qid + '-fb');
+  fb.innerHTML = isCorrect
+    ? '✓ Correct.'
+    : '✗ Not quite. The correct answer is: "' + correct[qid] + '"';
+  fb.className = 'feedback ' + (isCorrect ? 'correct' : 'incorrect');
+  btn.closest('.question').querySelectorAll('button').forEach(b => b.disabled = true);
+  if (Object.keys(answered).length === Object.keys(correct).length) {
+    const c = document.querySelectorAll('button.correct').length;
+    const el = document.getElementById('score');
+    el.textContent = 'Score: ' + c + ' / ' + Object.keys(correct).length;
+    el.style.display = 'block';
+  }
+}
+</script>
+
+</body>
+</html>

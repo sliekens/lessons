@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script>try{var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lesson 1 — What is a Hosting Integration?</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/toc.js" defer></script>
+  <link rel="stylesheet" href="assets/syntax.css">
+  <script src="assets/highlight.min.js" defer></script>
+  <script src="assets/hljs-init.js" defer></script>
+  <script src="assets/nav.js" defer></script>
+</head>
+<body>
+
+<div class="lesson-meta">
+  <span class="lesson-num">Lesson 1 of 32</span>
+  <span>Topic: <strong>What is an Aspire hosting integration?</strong></span>
+  <span>⏱ ~10 min</span>
+</div>
+
+<h1>What is a Hosting Integration?</h1>
+
+<p>
+  Before you can author an integration, you need to understand what one <em>is</em>
+  and where it fits in the Aspire architecture.
+</p>
+
+<h2>The AppHost and the app model</h2>
+
+<p>
+  An Aspire <strong>AppHost</strong> is a project that describes a distributed application
+  as a graph of <strong>resources</strong>. AppHosts can be written in C# or TypeScript
+  today, with more languages planned. Regardless of language, the model is the same:
+  named resources wired together by references.
+</p>
+
+<p><small>C# AppHost</small></p>
+<pre><code class="language-csharp">var builder = DistributedApplication.CreateBuilder(args);
+
+var db = builder.AddPostgres("postgres")
+                .AddDatabase("catalogdb");
+
+builder.AddProject&lt;Projects.CatalogApi&gt;("api")
+       .WithReference(db);
+
+builder.Build().Run();</code></pre>
+
+<p><small>TypeScript AppHost</small></p>
+<pre><code class="language-typescript">import { createBuilder } from './.aspire/modules/aspire.mjs';
+
+const builder = await createBuilder();
+
+const db = await builder.addPostgres('postgres')
+                        .addDatabase('catalogdb');
+
+const api = await builder
+    .addNodeApp('api', './api', 'src/index.ts')
+    .withReference(db);
+
+await builder.build().run();</code></pre>
+
+<p>
+  Each call to <code>addPostgres</code> / <code>AddPostgres</code>,
+  <code>addDatabase</code> / <code>AddDatabase</code>, <code>addProject</code> /
+  <code>AddProject</code> registers a <strong>resource</strong> in the app model.
+  At run time, Aspire orchestrates those resources — starting containers, injecting
+  connection strings, showing them in the dashboard. At publish time, it walks the
+  same graph to emit deployment manifests or cloud infrastructure output.
+</p>
+
+<h2>What a hosting integration provides</h2>
+
+<p>
+  A hosting integration is a package that teaches the AppHost about one technology.
+  For .NET AppHosts it is a NuGet package (typically named
+  <code>Aspire.Hosting.{Technology}</code>); for TypeScript AppHosts it is an npm package.
+  Either way, it ships:
+</p>
+
+<table>
+  <thead>
+    <tr><th>What</th><th>Example</th><th>Purpose</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Resource class(es)</strong></td>
+      <td><code>RedisResource</code></td>
+      <td>The data object in the app model graph</td>
+    </tr>
+    <tr>
+      <td><strong>Builder extension methods</strong></td>
+      <td><code>AddRedis(…)</code>, <code>WithPersistence(…)</code></td>
+      <td>The fluent API the AppHost author calls</td>
+    </tr>
+    <tr>
+      <td><strong>Annotations</strong></td>
+      <td><code>ContainerImageAnnotation</code></td>
+      <td>Typed metadata that drives runtime, publishers, dashboard</td>
+    </tr>
+    <tr>
+      <td><strong>Lifecycle hooks</strong></td>
+      <td>Event subscriptions</td>
+      <td>Behavior at startup, endpoint allocation, readiness</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>
+  The AppHost author never sees most of this — they just call <code>AddRedis(…)</code>.
+  Your job as an integration author is to make everything behind that call correct.
+</p>
+
+<h2>The single most important rule</h2>
+
+<div class="callout do">
+  <strong>Do</strong>
+  <p>
+    Resource classes are <em>inert data objects</em>. They hold state captured at
+    construction time. All behavior — starting containers, allocating endpoints,
+    writing connection strings, waiting for health checks — is added outside the
+    resource class through fluent extension methods, annotations, and lifecycle hooks.
+  </p>
+</div>
+
+<div class="callout dont">
+  <strong>Don't</strong>
+  <p>
+    Don't put startup logic, service calls, file I/O, endpoint allocation, or
+    side effects in a resource constructor. Constructors run during app-model
+    construction, before Aspire's orchestration layer is ready.
+  </p>
+</div>
+
+<p>
+  This data/behavior split is the foundation everything else is built on.
+  Every other rule in integration authoring is a consequence of it.
+</p>
+
+<h2>A minimal integration, in full</h2>
+
+<p>Here is the smallest possible complete hosting integration:</p>
+
+<pre><code>// 1. The resource class — pure data, no behavior
+public sealed class MemcachedResource(string name)
+    : ContainerResource(name), IResourceWithConnectionString
+{
+    private EndpointReference? _endpoint;
+
+    public EndpointReference PrimaryEndpoint =>
+        _endpoint ??= new EndpointReference(this, "tcp");
+
+    public ReferenceExpression ConnectionStringExpression =>
+        ReferenceExpression.Create(
+            $"{PrimaryEndpoint.Property(EndpointProperty.Host)}:"
+          + $"{PrimaryEndpoint.Property(EndpointProperty.Port)}"
+        );
+}
+
+// 2. The extension method — registers the resource and wires defaults
+public static class MemcachedResourceBuilderExtensions
+{
+    public static IResourceBuilder&lt;MemcachedResource&gt; AddMemcached(
+        this IDistributedApplicationBuilder builder,
+        string name,
+        int? port = null)
+    {
+        var resource = new MemcachedResource(name);
+
+        return builder.AddResource(resource)
+                      .WithImage("memcached", "alpine3.20")
+                      .WithEndpoint(port: port, targetPort: 11211, name: "tcp")
+                      .WithOtlpExporter();
+    }
+}</code></pre>
+
+<p>Notice:</p>
+<ul>
+  <li>The resource class only holds references and computed expressions — no code that runs.</li>
+  <li>All setup (image, endpoint, telemetry) is done in the extension method, after <code>AddResource</code>.</li>
+  <li><code>ConnectionStringExpression</code> returns a structured <code>ReferenceExpression</code>, not a resolved string.</li>
+</ul>
+
+<h2>What comes next</h2>
+
+<p>
+  Future lessons will build on this foundation — the <em>classifier</em> that tells you
+  which kind of resource to create, the <em>interfaces</em> that express capabilities,
+  the <em>lifecycle events</em> that control when behavior runs, and more. Each one is
+  a layer on top of the data/behavior split you just learned.
+</p>
+
+<div class="primary-source">
+  <strong>Primary source</strong>
+  <a href="https://learn.microsoft.com/en-us/dotnet/aspire/extensibility/custom-resources"
+     target="_blank">
+    Microsoft Learn — Custom resource types in .NET Aspire
+  </a><br>
+  The official walkthrough of creating a resource type from scratch. Read sections
+  "Create a resource" and "Create extension methods" after this lesson.
+</div>
+
+<hr>
+
+<section class="quiz">
+  <h2>Recall check</h2>
+  <p>Answer from memory — don't scroll back up.</p>
+
+  <div class="question" id="q1">
+    <p>1. What does a resource class hold?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q1',false)">Startup logic and I/O side effects</button></li>
+      <li><button onclick="answer(this,'q1',true)">Inert state captured at construction time</button></li>
+      <li><button onclick="answer(this,'q1',false)">Lifecycle event subscriptions and hooks</button></li>
+      <li><button onclick="answer(this,'q1',false)">Container images and endpoint allocations</button></li>
+    </ul>
+    <div class="feedback" id="q1-fb"></div>
+  </div>
+
+  <div class="question" id="q2">
+    <p>2. Where does behavior (containers, endpoints, connection strings) belong?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q2',false)">Inside the resource constructor</button></li>
+      <li><button onclick="answer(this,'q2',true)">In fluent extension methods and annotations</button></li>
+      <li><button onclick="answer(this,'q2',false)">In the AppHost's <code>Program.cs</code> directly</button></li>
+      <li><button onclick="answer(this,'q2',false)">Inside the NuGet package manifest</button></li>
+    </ul>
+    <div class="feedback" id="q2-fb"></div>
+  </div>
+
+  <div class="question" id="q3">
+    <p>3. What does a hosting integration package teach the AppHost?</p>
+    <ul class="options">
+      <li><button onclick="answer(this,'q3',false)">How to run application projects as containers</button></li>
+      <li><button onclick="answer(this,'q3',false)">How to write Bicep deployment templates</button></li>
+      <li><button onclick="answer(this,'q3',true)">About one specific technology: its resource, API, and behavior</button></li>
+      <li><button onclick="answer(this,'q3',false)">How to configure the Aspire dashboard</button></li>
+    </ul>
+    <div class="feedback" id="q3-fb"></div>
+  </div>
+
+  <div class="quiz-score" id="score"></div>
+</section>
+
+<div class="lesson-nav">
+  <span>← (first lesson)</span>
+  <a href="0002-selector-matrix.html">Next: The selector matrix →</a>
+</div>
+<script>
+const correct = {
+  q1: 'Inert state captured at construction time',
+  q2: 'In fluent extension methods and annotations',
+  q3: 'About one specific technology: its resource, API, and behavior',
+};
+const answered = {};
+
+function answer(btn, qid, isCorrect) {
+  if (answered[qid]) return;
+  answered[qid] = true;
+
+  const fb = document.getElementById(qid + '-fb');
+  btn.classList.add(isCorrect ? 'correct' : 'incorrect');
+  fb.textContent = isCorrect
+    ? '✓ Correct.'
+    : '✗ Not quite. The correct answer is: "' + correct[qid] + '"';
+  fb.className = 'feedback ' + (isCorrect ? 'correct' : 'incorrect');
+
+  // disable all buttons in this question
+  btn.closest('.question').querySelectorAll('button').forEach(b => b.disabled = true);
+
+  // show score when all answered
+  const total = Object.keys(correct).length;
+  if (Object.keys(answered).length === total) {
+    const score = Object.values(answered).filter(Boolean).length;
+    const el = document.getElementById('score');
+    // count corrects
+    let c = 0;
+    document.querySelectorAll('button.correct').forEach(() => c++);
+    el.textContent = 'Score: ' + c + ' / ' + total;
+    el.style.display = 'block';
+  }
+}
+</script>
+
+</body>
+</html>
